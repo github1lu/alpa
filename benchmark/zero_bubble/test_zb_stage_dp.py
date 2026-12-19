@@ -4,21 +4,12 @@ from pathlib import Path
 from random import Random
 import unittest
 
+from placement_pool import enumerate_plans
+
 path = Path(__file__).resolve().parents[2] / "alpa/pipeline_parallel/zb_stage_dp.py"
 spec = importlib.util.spec_from_file_location("zb_stage_dp", path)
 dp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dp)
-
-
-def enumerate_plans(candidates, layers, devices, start=0):
-    if start == layers and devices == 0:
-        yield ()
-    for stage in candidates:
-        if stage.start != start or stage.devices > devices:
-            continue
-        for tail in enumerate_plans(candidates, layers, devices - stage.devices, stage.end):
-            if len(tail) <= stage.limit:
-                yield (stage, *tail)
 
 
 class StageDPTest(unittest.TestCase):

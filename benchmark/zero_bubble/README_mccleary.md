@@ -120,3 +120,30 @@ search configuration. Keep caches paired with their benchmark configuration.
 The independent `profiled_hill_climb.py` experiment moves boundaries directly
 and holds the physical mesh sequence fixed. `hill_climb_study.py` evaluates
 those neighborhoods and exploratory surrogates using synthetic data.
+
+### Compare objective families from a cached Alpa run
+
+Export the original profile and memory tables using Alpa's benchmark environment.
+The placement JSON and its trusted NumPy cache must be in the same directory.
+For a small case, the exporter also writes every placement passing the shared
+profile and memory screens.
+
+```bash
+python benchmark/zero_bubble/placement_pool.py \
+    "$baseline/placement-4.json" snapshot.json feasible-pool.json
+```
+
+The remaining scripts use ordinary Python and the portable snapshot. They
+verify the analytical DP results against the complete small pool, compare the
+analytical and replay rankings, and evaluate frozen settings on separately
+seeded synthetic workloads.
+
+```bash
+python benchmark/zero_bubble/compare_zb_cost_models.py snapshot.json comparison.json
+python benchmark/zero_bubble/validate_zb_cost_models.py comparison.json synthetic-heldout.json
+```
+
+The GPU benchmark still uses the original placement plus ZeroBubble as the
+control. When replaying a finalist, translate its pool entry into the original
+placement JSON format by replacing `stage_option`, and retain the original
+layer count, microbatch count, and microbatch size.

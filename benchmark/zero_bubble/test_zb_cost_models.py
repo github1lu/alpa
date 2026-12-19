@@ -3,7 +3,7 @@ import random
 import unittest
 
 from compare_zb_cost_models import dp, models
-from test_zb_stage_dp import enumerate_plans
+from placement_pool import enumerate_plans
 
 
 class CostModelTest(unittest.TestCase):

@@ -188,12 +188,15 @@ def compare(snapshot):
         rerank["single_family"][-1]["winner"], rerank["cross_family"][-1]["winner"],
         *(key for depth, key in best_by_depth.items()
           if depth < 4 and replay(key) <= replay(full_winner) * 1.05)]))
+    full_ties = [key for key in plans if math.isclose(
+        replay(key), replay(full_winner), rel_tol=1e-12, abs_tol=1e-12)]
     sensitivity = {key: {transfer: replay(key, transfer) for transfer in TRANSFER_MS}
-                   for key in finalists}
+                   for key in dict.fromkeys([*finalists, *best_by_depth.values()])}
     return dict(original=original, counts=pool["counts"], microbatches=batches,
                 coarse_trials=coarse_count, settings=setting_rows, analytical=analytical,
                 unique_placements_by_family=family_ids, promoted=sorted(promote),
                 replay_seconds=replay_time, rerank=rerank, full_pool_winner=full_winner,
+                full_pool_ties=full_ties, best_single_generator=label(best_model),
                 best_by_depth=best_by_depth, finalists=finalists, sensitivity=sensitivity)
 
 

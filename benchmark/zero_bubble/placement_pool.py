@@ -64,6 +64,18 @@ def enumerate_pool(snapshot):
     return dict(counts=counts, plans=plans)
 
 
+def enumerate_plans(candidates, layers, devices, start=0):
+    if start == layers and devices == 0:
+        yield ()
+        return
+    for stage in candidates:
+        if stage.start != start or stage.devices > devices:
+            continue
+        for tail in enumerate_plans(candidates, layers, devices - stage.devices, stage.end):
+            if len(tail) <= stage.limit:
+                yield (stage, *tail)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("placement", type=Path)
