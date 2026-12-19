@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 2 || ! "${1:-}" =~ ^(timing|profile|profile-worker)$ ]]; then
-    echo "Usage: bash $0 timing|profile NEW_OUTPUT_DIRECTORY" >&2
+if [[ $# -lt 2 || $# -gt 3 || ! "${1:-}" =~ ^(timing|profile|profile-worker)$ ||
+      ! "${3:-2}" =~ ^[24]$ ]]; then
+    echo "Usage: bash $0 timing|profile NEW_OUTPUT_DIRECTORY [2|4]" >&2
     exit 2
 fi
 mode=$1
 output=$2
+pipeline_stages=${3:-2}
 script=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
 repo=$(git -C "$(dirname "$script")" rev-parse --show-toplevel)
 env_dir=${ALPA_RUNPOD_ENV:-/workspace/alpa-env}
@@ -37,7 +39,7 @@ if [[ "$mode" == profile ]]; then
     nsys profile --trace=cuda,nvtx --sample=none --cpuctxsw=none \
         --cuda-trace-scope=process-tree --trace-fork-before-exec=true \
         --cuda-flush-interval=100 --export=sqlite -o "$output/sweep" \
-        bash "$script" profile-worker "$output"
+        bash "$script" profile-worker "$output" "$pipeline_stages"
     python benchmark/zero_bubble/summarize_nsys.py "$output/sweep.sqlite" \
         >"$output/kernel-summary.json"
     exit
@@ -52,7 +54,7 @@ trap 'ray stop --force >"$output/ray-stop.log" 2>&1' EXIT
 
 if [[ "$mode" == timing ]]; then
     unset ALPA_PROFILE_NVTX
-    python "$driver" --microbatches 4,8,16 --warmup 5 --steps 20 \
+    python "$driver" --pipeline-stages "$pipeline_stages" --microbatches 4,8,16 --warmup 5 --steps 20 \
         --timeout 300 --output "$output"
 else
     export ALPA_PROFILE_NVTX=1
@@ -60,7 +62,8 @@ else
         for schedule in 1f1b zero_bubble; do
             case_path="$output/$schedule-$count"
             printf 'Profiling %s at %s microbatches\n' "$schedule" "$count"
-            python "$driver" --child --schedule "$schedule" --microbatches "$count" \
+            python "$driver" --child --pipeline-stages "$pipeline_stages" \
+                --schedule "$schedule" --microbatches "$count" \
                 --warmup 5 --steps 3 --result "$case_path.json" >"$case_path.log" 2>&1
         done
     done

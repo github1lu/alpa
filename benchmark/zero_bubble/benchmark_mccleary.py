@@ -59,7 +59,7 @@ def preflight():
                     capture_output=True, text=True, check=False).stdout.strip()))
 
 
-def make_workload(microbatches, microbatch_size, schedule):
+def make_workload(microbatches, microbatch_size, schedule, pipeline_stages):
     import alpa
     from benchmark_one_case_gpt_bert import (
         get_train_step, prepare_gpt_bert_input_and_model)
@@ -67,14 +67,16 @@ def make_workload(microbatches, microbatch_size, schedule):
         BenchmarkCase, UniformParallelArgs, get_pipeshard_parallel_method)
     from suite_manual_gpt import gpt_specs
 
+    gpus_per_stage = 4 // pipeline_stages
     case = BenchmarkCase(
         microbatches * microbatch_size, gpt_specs["350M"],
         microbatches, "uniform",
-        UniformParallelArgs(True, False, 1, 2, 2, False))
+        UniformParallelArgs(True, False, 1, gpus_per_stage, pipeline_stages, False))
     method, remat, markers, stages = get_pipeshard_parallel_method(
         case, 4, pipeline_schedule=schedule)
-    if tuple(method.stage_option.submesh_logical_shapes[0]) != (1, 2):
-        raise RuntimeError("Expected a two-GPU mesh per pipeline stage")
+    if any(tuple(shape) != (1, gpus_per_stage)
+           for shape in method.stage_option.submesh_logical_shapes):
+        raise RuntimeError(f"Expected {gpus_per_stage} GPUs per pipeline stage")
     state, batch, key = prepare_gpt_bert_input_and_model(
         "gpt", case, add_manual_remat=remat,
         add_manual_layer_marker=markers,
@@ -158,23 +160,28 @@ def run_child(args):
             host_ids=[0], num_devices_per_host=4)
         set_global_virtual_physical_mesh(mesh)
         train, state, batch, key, case = make_workload(
-            args.microbatches, args.microbatch_size, args.schedule)
+            args.microbatches, args.microbatch_size, args.schedule,
+            args.pipeline_stages)
         started = time.monotonic()
         executable = train.get_executable(state, batch, key)
         executable.sync()
         compile_seconds = time.monotonic() - started
-        if executable.schedule.name != args.schedule or executable.num_mesh != 2:
+        gpus_per_stage = 4 // args.pipeline_stages
+        if (executable.schedule.name != args.schedule or
+                executable.num_mesh != args.pipeline_stages):
             raise RuntimeError("Compiled schedule or stage count differs")
-        if any(mesh.num_devices != 2 for mesh in executable.mesh_group):
-            raise RuntimeError("Each stage must use exactly two GPUs")
+        if any(mesh.num_devices != gpus_per_stage for mesh in executable.mesh_group):
+            raise RuntimeError(f"Each stage must use exactly {gpus_per_stage} GPUs")
         # Compilation may happen in remote workers. Record per-stage plans
         # when exposed by the compiled executable.
         objectives = [getattr(getattr(stage, "stage_plan", None),
                               "auto_sharding_objective", None)
                       for stage in executable.stages]
-        if all(value is None for value in objectives):
+        if gpus_per_stage > 1 and all(value is None for value in objectives):
             raise RuntimeError("No ILP objective was recorded in stage plans")
         result = dict(status="ok", hardware=hardware, schedule=args.schedule,
+                      pipeline_stages=args.pipeline_stages,
+                      gpus_per_stage=gpus_per_stage,
                       microbatches=args.microbatches,
                       microbatch_size=args.microbatch_size,
                       sequence_length=case.model_config.seq_len,
@@ -245,6 +252,7 @@ def launch(args, schedule, microbatches, check_dir=None, reference=None):
     command = [sys.executable, str(Path(__file__).resolve()), "--child",
                "--schedule", schedule, "--microbatches", str(microbatches),
                "--microbatch-size", str(args.microbatch_size),
+               "--pipeline-stages", str(args.pipeline_stages),
                "--warmup", str(args.warmup), "--steps", str(args.steps),
                "--atol", str(args.atol), "--rtol", str(args.rtol),
                "--result", str(target)]
@@ -265,6 +273,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--microbatches", default="4,8,16")
     parser.add_argument("--microbatch-size", type=int, default=1)
+    parser.add_argument("--pipeline-stages", type=int, choices=(2, 4), default=2)
     parser.add_argument("--warmup", type=int, default=5)
     parser.add_argument("--steps", type=int, default=20)
     parser.add_argument("--atol", type=float, default=1e-2)
