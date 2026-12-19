@@ -1,0 +1,7 @@
+run,microbatches,median_1f1b_ms,median_zero_bubble_ms
+full,4,200.5825,226.1051
+full,8,389.8417,432.2497
+full,16,733.6988,862.4512
+diagnostic_full,4,214.34,226.65
+diagnostic_full,8,365.57,430.52
+diagnostic_full,16,699.95,851.87

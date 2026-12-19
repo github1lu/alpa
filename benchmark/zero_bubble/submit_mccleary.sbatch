@@ -23,10 +23,10 @@ command -v ray
 python -c 'import alpa, jax, ray; print("Alpa", alpa.__version__, "JAX", jax.__version__, "Ray", ray.__version__)'
 nvidia-smi
 nvidia-smi topo -m
-python -m alpa.test_install
 
 ray start --head --num-gpus=4 --num-cpus="${SLURM_CPUS_PER_TASK}"
 trap 'ray stop --force' EXIT
+python -m alpa.test_install
 
 python benchmark/zero_bubble/benchmark_mccleary.py \
   --microbatches "${ALPA_MICROBATCHES:-4,8,16}" \

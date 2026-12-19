@@ -1113,6 +1113,10 @@ class DistributedPhysicalDeviceMesh(PhysicalDeviceMesh):
                 env_vars["NCCL_DEBUG"] = os.environ[
                     "NCCL_DEBUG"] if i == 0 else "VERSION"
 
+            for key in ("NCCL_P2P_DISABLE", "NCCL_IB_DISABLE"):
+                if key in os.environ:
+                    env_vars[key] = os.environ[key]
+
             if global_config.use_aws_efa:
                 env_vars.update({
                     "FI_PROVIDER": "efa",

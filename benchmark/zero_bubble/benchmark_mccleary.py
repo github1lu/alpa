@@ -1,4 +1,5 @@
 """Paired GPT-350M training benchmark for a four-GPU Alpa cluster."""
+from contextlib import nullcontext
 import argparse
 import json
 import math
@@ -33,10 +34,17 @@ def preflight():
     gpus = gpu_query()
     if len(gpus) != 4:
         raise RuntimeError(f"Expected exactly four visible GPUs, found {len(gpus)}")
+    models = set()
     for row in gpus:
         fields = [part.strip() for part in row.split(",")]
-        if len(fields) != 6 or "A100" not in fields[1] or float(fields[2]) < 79000:
-            raise RuntimeError(f"Expected an A100 80 GB GPU: {row}")
+        supported = (("A100", 79000), ("A40", 45000))
+        if len(fields) != 6 or not any(
+                model in fields[1] and float(fields[2]) >= minimum
+                for model, minimum in supported):
+            raise RuntimeError(f"Expected an A100 80 GB or A40 48 GB GPU: {row}")
+        models.add(fields[1])
+    if len(models) != 1:
+        raise RuntimeError(f"Expected four matching GPUs: {models}")
     if "zero_bubble" not in pipeline_schedule:
         raise RuntimeError("This Alpa checkout does not register zero_bubble")
     return dict(gpus=gpus, python=sys.version,
@@ -188,11 +196,19 @@ def run_child(args):
             samples, stop = [], threading.Event()
             sampler = threading.Thread(target=sample_gpus,
                                        args=(stop, samples), daemon=True)
+            annotate = None
+            if os.environ.get("ALPA_PROFILE_NVTX") == "1":
+                from nvtx import annotate
+            wall_times = []
             sampler.start()
             try:
-                for _ in range(args.steps):
-                    state = train(state, batch, key)
-                    executable.sync()
+                for step in range(args.steps):
+                    label = f"alpa-step:{args.schedule}:{args.microbatches}:{step}"
+                    started = time.monotonic()
+                    with annotate(label) if annotate else nullcontext():
+                        state = train(state, batch, key)
+                        executable.sync()
+                    wall_times.append(time.monotonic() - started)
             finally:
                 stop.set()
                 sampler.join(timeout=2)
@@ -201,7 +217,11 @@ def run_child(args):
                     not math.isfinite(float(t)) or float(t) <= 0 for t in times):
                 raise RuntimeError("Missing or invalid synchronized GPU timings")
             median = statistics.median(times)
+            mesh_times = executable.get_execution_time_costs(return_all_costs=True)
             result.update(step_seconds=times,
+                          wall_step_seconds=wall_times,
+                          compiled_stage_count=len(executable.stages),
+                          mesh_step_seconds=[row[before:] for row in mesh_times],
                           median_step_seconds=median,
                           tokens_per_second=(case.batch_size *
                                              case.model_config.seq_len / median),
@@ -260,6 +280,7 @@ def main():
     args = parser.parse_args()
     if args.child:
         try:
+            args.microbatches = int(args.microbatches)
             report = run_child(args)
         except Exception as error:
             traceback.print_exc()
