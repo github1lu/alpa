@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 2 || ! "${1:-}" =~ ^(timing|profile|profile-worker)$ ]]; then
+    echo "Usage: bash $0 timing|profile NEW_OUTPUT_DIRECTORY" >&2
+    exit 2
+fi
+mode=$1
+output=$2
+script=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
+repo=$(git -C "$(dirname "$script")" rev-parse --show-toplevel)
+env_dir=${ALPA_RUNPOD_ENV:-/workspace/alpa-env}
+export PATH="$env_dir/bin:$PATH"
+nvidia_root=$("$env_dir/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/nvidia
+for lib in "$nvidia_root"/*/lib; do
+    export LD_LIBRARY_PATH="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+done
+export PATH="$nvidia_root/cuda_nvcc/bin:$PATH"
+if [[ "${XLA_FLAGS:-}" != *--xla_gpu_cuda_data_dir=* ]]; then
+    export XLA_FLAGS="${XLA_FLAGS:+$XLA_FLAGS }--xla_gpu_cuda_data_dir=$nvidia_root/cuda_nvcc"
+fi
+export NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1 XLA_PYTHON_CLIENT_PREALLOCATE=false
+
+if [[ "$mode" != profile-worker ]]; then
+    mkdir -p "$(dirname "$output")"
+    mkdir "$output"
+    output=$(cd "$output" && pwd)
+    git -C "$repo" rev-parse HEAD >"$output/git-revision.txt"
+    git -C "$repo" status --porcelain >"$output/git-status.txt"
+    nvidia-smi >"$output/nvidia-smi.txt"
+    nvidia-smi topo -m >"$output/topology.txt"
+fi
+cd "$repo"
+driver=benchmark/zero_bubble/benchmark_mccleary.py
+
+if [[ "$mode" == profile ]]; then
+    nsys profile --trace=cuda,nvtx --sample=none --cpuctxsw=none \
+        --cuda-trace-scope=process-tree --trace-fork-before-exec=true \
+        --cuda-flush-interval=100 --export=sqlite -o "$output/sweep" \
+        bash "$script" profile-worker "$output"
+    python benchmark/zero_bubble/summarize_nsys.py "$output/sweep.sqlite" \
+        >"$output/kernel-summary.json"
+    exit
+fi
+
+if ray status >/dev/null 2>&1; then
+    echo "A Ray runtime is already running. Use an idle Pod or stop that runtime before starting this benchmark." >&2
+    exit 1
+fi
+ray start --head --num-gpus=4 --num-cpus=16 --include-dashboard=false --disable-usage-stats
+trap 'ray stop --force >"$output/ray-stop.log" 2>&1' EXIT
+
+if [[ "$mode" == timing ]]; then
+    unset ALPA_PROFILE_NVTX
+    python "$driver" --microbatches 4,8,16 --warmup 5 --steps 20 \
+        --timeout 300 --output "$output"
+else
+    export ALPA_PROFILE_NVTX=1
+    for count in 4 8 16; do
+        for schedule in 1f1b zero_bubble; do
+            case_path="$output/$schedule-$count"
+            printf 'Profiling %s at %s microbatches\n' "$schedule" "$count"
+            python "$driver" --child --schedule "$schedule" --microbatches "$count" \
+                --warmup 5 --steps 3 --result "$case_path.json" >"$case_path.log" 2>&1
+        done
+    done
+fi

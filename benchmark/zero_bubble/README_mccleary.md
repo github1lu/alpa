@@ -48,3 +48,32 @@ compatibility, ILP instrumentation, or timing checks fail. The equality
 tolerance defaults to 1e-2 absolute and relative for FP16 training.
 Check the raw results and choose a tighter tolerance if the hardware
 and implementation permit it.
+
+## Reproduce the Runpod launch profiling experiment
+
+Use one Linux Pod with four matching A40 or 80 GB A100 GPUs. The Pod needs
+`uv`, an NVIDIA driver, and `nsys` for profiling. Clone this repository
+and check out the recovery branch or the exact commit you want to measure.
+Run from the checkout root.
+
+```bash
+bash benchmark/zero_bubble/setup_runpod.sh
+bash benchmark/zero_bubble/run_runpod.sh timing /workspace/results/a40-timing
+bash benchmark/zero_bubble/run_runpod.sh profile /workspace/results/a40-profile
+```
+
+Both runs use the same NCCL settings that let the original A40 benchmark
+finish. They set `NCCL_P2P_DISABLE=1` and `NCCL_IB_DISABLE=1` and forward
+them to Ray workers. The timing sweep runs five warmups and 20 timed steps
+per schedule at 4, 8, and 16 microbatches. The profiling sweep marks three
+post-warmup steps per case and starts Ray under Nsight so worker processes
+are traced. It adds a 100 ms CUDA trace flush interval to address incomplete
+worker traces seen on the original Pod. That change still needs validation
+on GPU hardware. The analyzer requires kernel activity on all four physical
+GPUs in every measured step. Host launch calls and GPU kernel executions
+are reported separately. The launch API count covers traced CUDA kernel
+launch calls, with nested runtime and driver calls counted once.
+
+Use a new output directory for each run. Copy the timing JSON and profile
+artifacts off the Pod, or write them to persistent storage. The checkout
+records the Git revision and working tree status with each run.
