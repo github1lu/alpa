@@ -320,6 +320,7 @@ def main():
     placement_mode.add_argument("--auto-layers", type=int)
     placement_mode.add_argument("--placement-dir")
     parser.add_argument("--reference-placement-dir")
+    parser.add_argument("--zero-bubble-only", action="store_true")
     parser.add_argument("--placement", help=argparse.SUPPRESS)
     parser.add_argument("--profile-fbw", action="store_true")
     parser.add_argument("--cached-profile")
@@ -352,6 +353,8 @@ def main():
             min(args.microbatch_size, args.steps, args.timeout) < 1 or
             args.warmup < 1 or min(args.atol, args.rtol) < 0):
         parser.error("Invalid benchmark sizes or tolerances")
+    if args.zero_bubble_only and not args.reference_placement_dir:
+        parser.error("--zero-bubble-only requires --reference-placement-dir")
     if args.reference_placement_dir and not args.placement_dir:
         parser.error("--reference-placement-dir requires --placement-dir")
     if args.cached_profile and (not args.auto_layers or len(counts) != 1):
@@ -367,18 +370,21 @@ def main():
             if args.reference_placement_dir:
                 launch(args, "1f1b", counts[0], check_dir=baseline,
                        placement_dir=args.reference_placement_dir, name_prefix="original-")
-                launch(args, "1f1b", counts[0],
-                       check_dir=Path(temp) / "candidate-1f1b", reference=baseline)
+                if not args.zero_bubble_only:
+                    launch(args, "1f1b", counts[0],
+                           check_dir=Path(temp) / "candidate-1f1b", reference=baseline)
             else:
                 launch(args, "1f1b", counts[0], check_dir=baseline)
             launch(args, "zero_bubble", counts[0],
                    check_dir=Path(temp) / "candidate", reference=baseline)
         for count in counts:
-            base = launch(args, "1f1b", count)
+            base = None if args.zero_bubble_only else launch(args, "1f1b", count)
             candidate = launch(args, "zero_bubble", count)
-            case = dict(microbatches=count, baseline=base, candidate=candidate,
-                        speedup=base["median_step_seconds"] /
-                        candidate["median_step_seconds"])
+            case = dict(microbatches=count, candidate=candidate)
+            if base is not None:
+                case.update(baseline=base,
+                            speedup=base["median_step_seconds"] /
+                            candidate["median_step_seconds"])
             summary["cases"].append(case)
             (output / "summary.json").write_text(
                 json.dumps(summary, indent=2, default=str))
@@ -388,7 +394,7 @@ def main():
             json.dumps(summary, indent=2, default=str))
         raise
     print(json.dumps([dict(microbatches=x["microbatches"],
-                           speedup=x["speedup"]) for x in summary["cases"]],
+                           speedup=x.get("speedup")) for x in summary["cases"]],
                      indent=2))
 
 
