@@ -170,7 +170,7 @@ class PipeshardParallel(ParallelMethod):
         default_auto_sharding_option: The default options of the auto-sharding
           solver.
         pipeline_schedule: The pipieline schedules.
-          Possible choices: {"1f1b", "gpipe", "inference"}
+          Possible choices: {"1f1b", "gpipe", "inference", "zero_bubble"}
         layer_option: Options of grouping basic operators to layers.
           Possible choices are {"manual", alpa.AutoLayerOption,
                                  alpa.ManualLayerOption}

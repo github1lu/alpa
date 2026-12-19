@@ -3,11 +3,13 @@ The data strcutures to save all configurations/strategies of
 a parallel execution plan.
 """
 from dataclasses import dataclass
-from typing import Sequence, Tuple
+from typing import Optional, Sequence, Tuple
 
 import numpy as np
 from jax.core import ShapedArray
 from jax.interpreters import pxla
+
+from alpa.shard_parallel.phase_costs import PhaseCosts, group_node_costs
 
 
 @dataclass
@@ -27,7 +29,14 @@ class StagePlan:
     all_reduce_threshold: int
     auto_sharding_option: "AutoShardingOption"
     auto_sharding_solution_vector: np.ndarray
-    auto_sharding_objective: int
+    auto_sharding_objective: Optional[float]
+    auto_sharding_node_costs: Optional[np.ndarray] = None
+
+    def get_ilp_phase_costs(self, node_phases: Sequence[str]) -> PhaseCosts:
+        """Report objective terms for a graph with known F/B/W node labels."""
+        if self.auto_sharding_node_costs is None:
+            raise ValueError("No ILP node costs were recorded for this plan")
+        return group_node_costs(self.auto_sharding_node_costs, node_phases)
 
 
 @dataclass

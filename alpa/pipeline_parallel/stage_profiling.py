@@ -6,7 +6,6 @@ from time import time
 from datetime import datetime
 import gc
 import logging
-import pickle
 from typing import Dict, Sequence, Tuple
 
 import jax.numpy as jnp
@@ -36,12 +35,15 @@ from alpa.pipeline_parallel.cross_mesh_resharding import (
     ReshardingTaskSpec, SymbolicBroadcastReshardingTask)
 from alpa.pipeline_parallel.layer_stats import eqn_flops
 from alpa.pipeline_parallel.resharding_tensor import VirtualDistributedArray
+from alpa.pipeline_parallel.zero_bubble import (UnsplittableStage,
+                                                split_backward_stage)
 from alpa.shard_parallel.auto_sharding import (AutoShardingOption,
                                                LogicalDeviceMesh,
                                                run_auto_sharding_pass,
                                                run_spmd_partitioner_pass,
                                                run_backend_compilation,
                                                hlo_sharding_to_sharding_spec)
+from alpa.shard_parallel.phase_costs import PhaseCosts
 from alpa.timer import timers
 from alpa.util import (get_shard_shape, jaxpr_to_hlo, OrderedSet,
                        retrieve_placement_group, get_num_available_gpus,
@@ -104,6 +106,11 @@ class ModuleProfileResult(
 
 class StageProfileResult:
     """Profile result of a stage."""
+
+    # Class defaults also cover old pickled profiles.
+    phase_costs = None
+    auto_sharding_objective = None
+    split_auto_sharding_objective = None
 
     def __init__(self, n_modules, initial_var_names, initial_var_sizes):
         self.n_modules = n_modules
@@ -513,6 +520,8 @@ def compile_all(stages, num_micro_batches, default_as_option, profile_results):
             logger.warning(f"A Compile worker died unexpectedly: {e}")
             continue
         compiled_outputs[i] = compiled_output
+        if compiled_output is None:
+            continue
         stage_idx, stage_config, auto_sharding_config = stages[i]
         logical_mesh_shape = compiled_output.stage_plan.logical_mesh_shape
         apply_in_shardings = compiled_output.apply_grad_input_sharding_protos
@@ -537,6 +546,8 @@ def compile_all(stages, num_micro_batches, default_as_option, profile_results):
                 f"Initial sizes mismatch between loaded result and newly "
                 f"compiled result: {original_initial_size_dict} "
                 f"vs {new_initial_size_dict}.")
+        profile_results[stage_idx].auto_sharding_objective = (
+            compiled_output.stage_plan.auto_sharding_objective)
 
     compile_workers.shutdown()
     return compiled_outputs
@@ -1137,7 +1148,7 @@ def check_profile_results_consistent(stages,
             continue
         profile_result = profile_results[stage_idx]
         assert profile_result.n_modules == stage_config.n_modules
-        for module_profile_result, module_profile_config in (
+        for module_profile_result, module_profile_config in zip(
                 profile_result.module_profile_results,
                 stage_config.module_profile_configs):
             if module_profile_result is None:
@@ -1148,8 +1159,8 @@ def check_profile_results_consistent(stages,
                     module_profile_config.outvar_names)
             assert (module_profile_result.donated_invars ==
                     module_profile_config.donated_invars)
-            assert (module_profile_result.required_outvars_indices ==
-                    module_profile_config.required_outvars_indices)
+            assert (module_profile_result.acc_grad_outvars_indices ==
+                    module_profile_config.acc_grad_outvars_indices)
 
 
 def _get_layer_flops_prefix_sum(layers):
@@ -1158,6 +1169,90 @@ def _get_layer_flops_prefix_sum(layers):
         layer_flops = sum(eqn_flops(eqn) for eqn in layer.eqns)
         layer_flops_prefix_sum.append(layer_flops_prefix_sum[-1] + layer_flops)
     return layer_flops_prefix_sum
+
+
+def _profile_phase_costs(stages, profiles, layers, accumulator_mapping,
+                         acc_grad_invars, acc_grad_outvars, apply_grad_layers,
+                         apply_grad_global_info, meshes, num_micro_batches,
+                         default_as_option, auto_stage_option):
+    """Profile a separate jointly sharded F/B/W graph for each candidate.
+
+    Keep the original F/BW profiles intact for the DP and its feasibility test.
+    A split can change the ILP solution, kernel fusion and the measured total.
+    """
+    split_stages = []
+    configs = {}
+    for index, _, sharding in stages:
+        result = profiles.get(index)
+        if (result is None or not result.fully_profiled() or
+                result.phase_costs is not None):
+            continue
+        start = index[0]
+        end = index[1] if len(index) == 4 else start
+        if start == 0:
+            # The scheduler calls the first mesh's combined backward W0.
+            f, bw = result.module_profile_results
+            result.phase_costs = PhaseCosts(f.compute_cost, 0., bw.compute_cost)
+            result.split_auto_sharding_objective = result.auto_sharding_objective
+            continue
+        if (start, end) not in configs:
+            forward = range(start, end + 1)
+            backward = range(len(layers) - end - 1, len(layers) - start)
+            apply = [apply_grad_layers[i] for i in forward
+                     if apply_grad_layers[i] is not None]
+            try:
+                configs[start, end] = generate_stage_info(
+                    layers, [forward, backward], accumulator_mapping,
+                    acc_grad_invars, acc_grad_outvars, f"fbw_{start}_{end}",
+                    apply, apply_grad_global_info, split_backward=True)
+            except UnsplittableStage as error:
+                logger.warning("Cannot split stage %s-%s: %s", start, end, error)
+                configs[start, end] = None
+        if configs[start, end] is not None:
+            split_stages.append((index, configs[start, end], sharding))
+
+    if not split_stages:
+        return
+    split_profiles = distributed_profile_on_mesh(
+        split_stages, meshes, num_micro_batches, default_as_option,
+        auto_stage_option, {})
+    for index, split in split_profiles.items():
+        if split.fully_profiled():
+            profiles[index].phase_costs = PhaseCosts(
+                *(m.compute_cost for m in split.module_profile_results))
+            profiles[index].split_auto_sharding_objective = (
+                split.auto_sharding_objective)
+
+
+def get_phase_costs(profiles, shape, layer_profile_mode):
+    """Return F/B/W tables indexed like compute_cost. Missing costs are inf."""
+    tables = PhaseCosts(*(np.full(shape, np.inf) for _ in range(3)))
+    for start, end, mesh, config in np.ndindex(shape):
+        if start > end:
+            continue
+        index = (start, end, mesh, config)
+        if layer_profile_mode == "composition":
+            selected = [profiles.get(index)]
+        elif layer_profile_mode == "individual":
+            selected = [profiles.get((i, mesh, config))
+                        for i in range(start, end + 1)]
+        else:
+            raise ValueError(f"Unknown layer profile mode: {layer_profile_mode}")
+        if any(p is None or not p.fully_profiled() for p in selected):
+            continue
+        if start == 0:
+            # An entire first stage executes unsplit, including every layer
+            # of a span assembled from individual profiles.
+            tables.forward[index] = sum(
+                p.module_profile_results[0].compute_cost for p in selected)
+            tables.backward[index] = 0.
+            tables.weight[index] = sum(
+                p.module_profile_results[1].compute_cost for p in selected)
+        elif all(p.phase_costs is not None for p in selected):
+            for table, field in zip(tables, PhaseCosts._fields):
+                table[index] = sum(getattr(p.phase_costs, field)
+                                   for p in selected)
+    return tables
 
 
 def get_compute_cost(
@@ -1174,7 +1269,8 @@ def get_compute_cost(
         num_micro_batches: int,
         default_as_option: AutoShardingOption,
         auto_stage_option: "AutoStageOption",
-        inference_mode: bool = False):
+        inference_mode: bool = False,
+        return_phase_costs: bool = False):
     """Get computation cost for each possible (stage, mesh) configuration.
 
     This function enumerates all given submesh choices, then profiles compute
@@ -1201,6 +1297,7 @@ def get_compute_cost(
         default_as_option: The default auto-sharding options.
         auto_stage_option: The auto stage construction algorthm options.
         inference_mode: Whether to run in inference mode.
+        return_phase_costs: Also profile and return training F/B/W tables.
 
     Returns:
         Two np.ndarray, each with shape (L, L, S, C), where L is the number of
@@ -1213,7 +1310,12 @@ def get_compute_cost(
         compute_cost: The compute cost of all possible configurations.
         max_n_succ_stages: The maximal number of succeeding stages. This
             is calculated based on memory constraints.
+        When requested, a third result is a PhaseCosts of same-shaped arrays.
     """
+    if inference_mode and return_phase_costs:
+        raise ValueError("F/B/W costs require training")
+    export_phases = getattr(auto_stage_option, "profile_fbw_costs", False)
+    collect_phases = not inference_mode and (return_phase_costs or export_phases)
     cluster_size = virtual_mesh.num_devices
     layer_flops_prefix_sum = _get_layer_flops_prefix_sum(layers)
     if inference_mode:
@@ -1225,8 +1327,11 @@ def get_compute_cost(
     num_autosharding_configs = len(autosharding_configs[0])
 
     if auto_stage_option.cached_profile_result is not None:
-        with open(auto_stage_option.cached_profile_result, "rb") as f:
-            profile_results = pickle.load(f)
+        # np.load accepts both the .npy files written here and legacy pickles.
+        profile_results = np.load(auto_stage_option.cached_profile_result,
+                                  allow_pickle=True)
+        if isinstance(profile_results, np.ndarray):
+            profile_results = profile_results.item()
     else:
         profile_results = {}
     print("-" * 20 + " Automatic stage clustering " + "-" * 20)
@@ -1285,6 +1390,14 @@ def get_compute_cost(
             stages, sliced_virtual_meshes, num_micro_batches, default_as_option,
             auto_stage_option, profile_results)
 
+        if collect_phases:
+            _profile_phase_costs(stages, profile_results, layers,
+                                 accumulator_mapping, acc_grad_invars,
+                                 acc_grad_outvars, apply_grad_layers,
+                                 apply_grad_global_info, sliced_virtual_meshes,
+                                 num_micro_batches, default_as_option,
+                                 auto_stage_option)
+
         toc = time()
         print(f"Profiling for submesh {mesh_id} {submesh} takes {toc - tic:.2f}"
               f" seconds")
@@ -1324,6 +1437,14 @@ def get_compute_cost(
         raise ValueError(f"Unknown layer profile mode: "
                          f"{auto_stage_option.layer_profile_mode}")
 
+    if collect_phases:
+        phases = get_phase_costs(profile_results, compute_cost.shape,
+                                 auto_stage_option.layer_profile_mode)
+        filename = f"stage-costs-{timestamp}.npz"
+        np.savez(filename, overall=compute_cost, **phases._asdict())
+        print(f"Stage costs saved to: {filename}")
+        if return_phase_costs:
+            return compute_cost, max_n_succ_stages, phases
     return compute_cost, max_n_succ_stages
 
 
@@ -1406,7 +1527,7 @@ def split_sharding_specs(layers: Sequence[JaxPipelineComputation],
 def generate_stage_info(all_layers, selected_indices,
                         global_accumulator_mapping, acc_grad_invars,
                         acc_grad_outvars, name, apply_grad_layers,
-                        apply_grad_info):
+                        apply_grad_info, split_backward=False):
     """Combine selected layers together for profiling."""
     modules = []
     module_accumulator_mappings = []
@@ -1419,11 +1540,30 @@ def generate_stage_info(all_layers, selected_indices,
         module_accumulator_mappings.append(module_accumulator_mapping)
         module_required_outvars.append(required_outvars)
 
-    n_modules = len(modules)
     module_jaxprs = [
         [layer.closed_jaxpr() for layer in layers] for layers in modules
     ]
 
+    if split_backward:
+        # Split the entire candidate, so gradients internal to the candidate
+        # don't get mistaken for gradients sent to an upstream mesh.
+        backward = merge_marked_jaxprs_with_named_call(
+            module_jaxprs[1], module_required_outvars[1],
+            module_accumulator_mappings[1], name, wrap_with_marker=True)
+        stage = JaxPipelineComputation.from_closed_jaxpr(name, backward)
+        upstream = {v for layer in all_layers[selected_indices[1][-1] + 1:]
+                    for v in layer.invars}
+        fresh = gensym([layer.closed_jaxpr().jaxpr for layer in all_layers])
+        b, w = split_backward_stage(stage, upstream, fresh, name)
+        module_jaxprs[1:] = [[b.closed_jaxpr()], [w.closed_jaxpr()]]
+        module_required_outvars[1:] = [b.outvars, w.outvars]
+        donation = module_accumulator_mappings[1]
+        module_accumulator_mappings[1:] = [
+            {k: v for k, v in donation.items() if v in part.outvars}
+            for part in (b, w)
+        ]
+
+    n_modules = len(module_jaxprs)
     module_names = [f"{name}_acc_grad_{i}" for i in range(n_modules)]
     module_merged_jaxprs = []
     module_profile_configs = []

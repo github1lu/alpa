@@ -51,6 +51,8 @@ class AutoStageOption:
     profiling_database_filename: Optional[str] = None
     # The file name of the cached compute cost.
     cached_profile_result: Optional[str] = None
+    # Also compile/profile the Zero Bubble graph, keeping the original DP costs.
+    profile_fbw_costs: bool = False
 
 
 @dataclass

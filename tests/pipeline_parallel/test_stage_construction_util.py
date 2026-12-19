@@ -1,3 +1,4 @@
+import math
 import unittest
 from typing import Sequence
 
@@ -139,7 +140,8 @@ class StageConstructUtilTest(unittest.TestCase):
     def generate_profile_result(self, jax_pipeline_layers, accumulator_mapping,
                                 acc_grad_invars, acc_grad_outvars,
                                 jax_apply_layers, apply_grad_global_info,
-                                num_micro_batches, start_index, end_index):
+                                num_micro_batches, start_index, end_index,
+                                split_backward=False):
         virtual_mesh = get_global_virtual_physical_mesh()
         submesh = (1, 1)
         virtual_submesh = virtual_mesh.slice_2d(tuple(range(
@@ -164,7 +166,8 @@ class StageConstructUtilTest(unittest.TestCase):
             jax_pipeline_layers,
             [forward_layer_indices, backward_layer_indices],
             accumulator_mapping, acc_grad_invars, acc_grad_outvars,
-            "test_stage", selected_apply_grad_layers, apply_grad_global_info)
+            "test_stage", selected_apply_grad_layers, apply_grad_global_info,
+            split_backward=split_backward)
 
         stage_index = 0
         stage = (stage_index, stage_config, auto_sharding_config)
@@ -225,6 +228,24 @@ class StageConstructUtilTest(unittest.TestCase):
         # Note: peak_memory_1d is not equal to peak_memory_2d because
         # the greedy memory register allocation algorithm in XLA is not
         # optimal, and may behave different in 1D and 2D cases.
+
+    def test_mlp_phase_profile(self):
+        """Compile the noninitial MLP stage as three modules on Ray."""
+        step, state, batch, micro = self.create_mlp(2)
+        micro_jaxpr, full_batch, donated = self.get_train_step_jaxpr(
+            step, state, batch, micro)
+        (_, _, layers, _, _, _, _, accum, inputs, outputs, apply,
+         info) = self.pre_process_jaxpr(micro_jaxpr, full_batch, 2, donated)
+        result = self.generate_profile_result(
+            layers, accum, inputs, outputs, apply, info, 2, 1, 1,
+            split_backward=True)
+        self.assertTrue(result.fully_profiled())
+        f, b, w = result.module_profile_results
+        for module in (f, b, w):
+            self.assertTrue(math.isfinite(module.compute_cost))
+            self.assertGreater(module.compute_cost, 0.)
+        self.assertFalse(b.acc_grad_outvars_indices)
+        self.assertTrue(w.acc_grad_outvars_indices)
 
     def test_mlp_1d_2d_the_same(self):
         num_microbatch = 2
@@ -290,6 +311,7 @@ class StageConstructUtilTest(unittest.TestCase):
 def suite():
     suite = unittest.TestSuite()
     suite.addTest(StageConstructUtilTest("test_mlp_1d_2d_the_same"))
+    suite.addTest(StageConstructUtilTest("test_mlp_phase_profile"))
     suite.addTest(StageConstructUtilTest("test_bert_1d_2d_the_same"))
     # suite.addTest(StageConstructUtilTest("check_2d_real_the_same"))
     return suite

@@ -203,7 +203,8 @@ def benchmark_gpt_bert_3d_internal(model_type,
                                    num_hosts,
                                    num_devices_per_host,
                                    aval_train_state=True,
-                                   profile_driver_time=False):
+                                   profile_driver_time=False,
+                                   pipeline_schedule=None):
     # Connect to the cluster
     virtual_mesh = get_global_cluster().get_virtual_physical_mesh(
         host_ids=list(range(num_hosts)),
@@ -211,8 +212,9 @@ def benchmark_gpt_bert_3d_internal(model_type,
     set_global_virtual_physical_mesh(virtual_mesh)
 
     # Parallel configs
-    pipeline_schedule = ("1f1b_overlap_friendly"
-                         if global_config.enable_overlapping else "1f1b")
+    if pipeline_schedule is None:
+        pipeline_schedule = ("1f1b_overlap_friendly"
+                             if global_config.enable_overlapping else "1f1b")
     (method, add_manual_remat, add_manual_layer_marker,
      num_manual_pipeline_stages) = get_pipeshard_parallel_method(
          benchmark_case,
@@ -249,6 +251,7 @@ def benchmark_gpt_bert_3d_internal(model_type,
     (compute_cost_file_name, forward_stage_layer_ids, submesh_shapes,
      logical_mesh_shapes, autosharding_option_dicts) = get_last_dp_result()
     metadata = {
+        "pipeline_schedule": executable.schedule.name,
         "compilation_times": compilation_times,
         "compute_cost_file_name": compute_cost_file_name,
         "forward_stage_layer_ids": forward_stage_layer_ids,

@@ -7,6 +7,7 @@ from typing import Dict, List, Tuple
 import numpy as np
 
 from alpa.pipeline_parallel.computation import PipelineComputation
+from alpa.pipeline_parallel.zero_bubble import schedule_tasks
 from alpa.util import cached_property, OrderedSet
 
 logger = logging.getLogger(__name__)
@@ -390,6 +391,18 @@ class PipeDreamFlush(PipelineSchedule):
         return batch_idx - 1
 
 
+class ZeroBubbleSchedule(PipeDreamFlush):
+    """Greedy split backward with FIFO accumulation, as in PipeDreamFlush."""
+
+    @property
+    def name(self):
+        return "zero_bubble"
+
+    def _generate_schedule(self):
+        return schedule_tasks(self.num_mesh, self.num_batch, self.dependency,
+                              self.apply_grad_placement)
+
+
 class InferenceSchedule(PipelineSchedule):
     """Construct a Gpipe-like schedule."""
 
@@ -521,6 +534,7 @@ class OverlapFriendlyPipeDreamSchedule(PipeDreamFlush):
 pipeline_schedule: Dict[str, PipelineSchedule] = {}
 pipeline_schedule["gpipe"] = GpipeSchedule
 pipeline_schedule["1f1b"] = PipeDreamFlush
+pipeline_schedule["zero_bubble"] = ZeroBubbleSchedule
 pipeline_schedule["inference"] = InferenceSchedule
 pipeline_schedule["1f1b_overlap_friendly"] = OverlapFriendlyPipeDreamSchedule
 

@@ -16,6 +16,7 @@ from alpa.pipeline_parallel.pipeshard_executable import PipeshardDriverExecutabl
 from alpa.pipeline_parallel.runtime_emitter import (
     OverlapFriendlyPipelineInstEmitter, PipelineInstEmitter)
 from alpa.pipeline_parallel.schedules import create_pipeline_schedule
+from alpa.pipeline_parallel.zero_bubble import split_backward_stages
 from alpa.pipeline_parallel.computation import (
     create_donation_mapping, generate_computations_from_modules,
     generate_sharded_xla_computations,
@@ -176,6 +177,10 @@ def compile_pipeshard_executable_internal(
          default_as_option, stage_option)
     num_meshes = len(sliced_virtual_meshes)
     debug_compilation_time("stage construction")
+
+    if pipeline_schedule == "zero_bubble":
+        jax_pipeline_stages, stage_to_mesh = split_backward_stages(
+            jax_pipeline_stages, num_meshes, gensym_func)
 
     # Process apply_gradient and donation
     num_devices = [vmesh.num_devices for vmesh in sliced_virtual_meshes]
@@ -430,9 +435,14 @@ def shard_each_stage(jax_all_stages, virtual_meshes, schedule, num_meshes,
     dummy_stage_id_dict = [[] for _ in range(num_meshes)]
     donatable_dict = [[] for _ in range(num_meshes)]
     mesh_stage_mapping = schedule.mesh_stage_mapping
-    donatable_list = get_donatable_intermediate(
-        jax_all_stages, mesh_stage_mapping,
-        OrderedSet(global_invars).union(accumulator_mapping.keys()))
+    if schedule.name == "zero_bubble":
+        # A received gradient can be read by both B and a later W. The
+        # standard donation pass assumes nonlocal copies are single-use.
+        donatable_list = [OrderedSet() for _ in jax_all_stages]
+    else:
+        donatable_list = get_donatable_intermediate(
+            jax_all_stages, mesh_stage_mapping,
+            OrderedSet(global_invars).union(accumulator_mapping.keys()))
 
     if stage_input_shardings is None:
         stage_input_shardings = [None for _ in range(num_meshes)]

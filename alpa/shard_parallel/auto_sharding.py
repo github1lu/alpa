@@ -34,6 +34,7 @@ from jax.interpreters import pxla
 
 from alpa.global_env import global_config
 from alpa.parallel_plan import StagePlan
+from alpa.shard_parallel.phase_costs import selected_node_costs
 from alpa.timer import timers
 from alpa.util import check_arithmetic_sequence, get_compile_options, XlaPassContext
 from alpa.wrapped_hlo import HloStatus, WrappedHlo
@@ -341,6 +342,9 @@ def run_auto_sharding_pass(
             "auto_sharding::force_strategy_inst_indices": [],
             "auto_sharding::force_strategy_stra_names": [],
     }):
+        # A worker can reuse this process for a pass that skips the ILP.
+        global last_s_val, last_objective, last_node_costs
+        last_s_val = last_objective = last_node_costs = None
         timers("auto-sharding").start()
         xe.run_auto_sharding(hlo.get_module(), compile_options)
         timers("auto-sharding").stop()
@@ -356,7 +360,7 @@ def run_auto_sharding_pass(
 
     stage_plan = StagePlan(build_random_seed, logical_mesh.shape,
                            all_gather_threshold, as_option.all_reduce_threshold,
-                           as_option, last_s_val, last_objective)
+                           as_option, last_s_val, last_objective, last_node_costs)
 
     if return_mode == "single":
         return hlo, stage_plan
@@ -611,6 +615,7 @@ last_s_val = None
 
 # The last objective value of the best ILP solution.
 last_objective = None
+last_node_costs = None
 
 
 # pylint: disable=import-outside-toplevel
@@ -629,7 +634,7 @@ def _call_solver_serialized_args(N,
                                  s_init_np=None):
     """Call the solver with serialized arguments."""
     # pylint: disable=invalid-name
-    global last_s_val, last_objective
+    global last_s_val, last_objective, last_node_costs
 
     import pulp
     from pulp import LpVariable, LpProblem, LpMinimize, lpSum, lpDot, LpStatus
@@ -865,6 +870,7 @@ def _call_solver_serialized_args(N,
 
     last_s_val = s_val
     last_objective = objective
+    last_node_costs = selected_node_costs(c, d, r, E, s_val, e_val)
 
     if objective > INFINITY_COST:
         warnings.warn("Detect unexpected behaviors in the auto-sharding pass.")
