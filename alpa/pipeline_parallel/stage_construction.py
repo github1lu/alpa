@@ -53,6 +53,9 @@ class AutoStageOption:
     cached_profile_result: Optional[str] = None
     # Also compile/profile the Zero Bubble graph, keeping the original DP costs.
     profile_fbw_costs: bool = False
+    # When set, optimize the split schedule's bottleneck plus bubble penalty.
+    zb_bubble_alpha: Optional[float] = None
+    zb_bubble_weight: float = 1.0
 
 
 @dataclass
@@ -632,15 +635,34 @@ def cluster_layers_and_slice_mesh(
         num_autosharding_configs = len(autosharding_configs[0])
 
         # Use DP to find the optimal solution.
-        compute_cost, max_n_succ_stages = get_compute_cost(
+        zb_aware = stage_option.zb_bubble_alpha is not None
+        if zb_aware and pipeline_schedule != "zero_bubble":
+            raise ValueError("ZeroBubble stage costs require the zero_bubble schedule")
+        profiles = get_compute_cost(
             virtual_mesh, submesh_choices, autosharding_configs, layers,
             accumulator_mapping, acc_grad_invars, acc_grad_outvars,
             jax_apply_layers, apply_grad_global_info, num_micro_batches,
-            default_as_option, stage_option, inference_mode)
+            default_as_option, stage_option, inference_mode,
+            return_phase_costs=zb_aware)
+        compute_cost, max_n_succ_stages = profiles[:2]
         if inference_mode:
             _, solution = inference_dp(num_layers, virtual_mesh.num_devices,
                                        submesh_choices,
                                        num_autosharding_configs, compute_cost)
+        elif zb_aware:
+            from alpa.pipeline_parallel.zb_stage_dp import candidates_from_profiles, solve
+            candidates = candidates_from_profiles(
+                submesh_choices, compute_cost, max_n_succ_stages, profiles[2])
+            timers("stage-construction-dp").start()
+            try:
+                _, plan = solve(candidates, num_layers, virtual_mesh.num_devices,
+                                num_micro_batches, stage_option.zb_bubble_alpha,
+                                stage_option.zb_bubble_weight)
+            finally:
+                timers("stage-construction-dp").stop()
+            solution = (None if plan is None else [
+                ((stage.start, stage.end), stage.mesh, stage.config) for stage in plan
+            ])
         else:
             _, solution = training_dp(num_layers, virtual_mesh.num_devices,
                                       num_micro_batches, submesh_choices,
