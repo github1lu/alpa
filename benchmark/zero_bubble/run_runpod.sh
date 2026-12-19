@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -lt 2 || ! "${1:-}" =~ ^(timing|baseline|replay|profile|profile-worker)$ ]] ||
-   [[ "$1" != baseline && "$1" != replay && ( $# -gt 3 || ! "${3:-2}" =~ ^[24]$ ) ]]; then
+if [[ $# -lt 2 || ! "${1:-}" =~ ^(timing|baseline|replay|repeat|profile|profile-worker)$ ]] ||
+   [[ "$1" == repeat && $# -lt 3 ]] ||
+   [[ "$1" =~ ^(timing|profile|profile-worker)$ && ( $# -gt 3 || ! "${3:-2}" =~ ^[24]$ ) ]]; then
     echo "Usage: bash $0 timing|profile NEW_OUTPUT_DIRECTORY [2|4]" >&2
     echo "       bash $0 baseline|replay NEW_OUTPUT_DIRECTORY [BENCHMARK_OPTIONS...]" >&2
+    echo "       bash $0 repeat NEW_OUTPUT_DIRECTORY VERIFIED_PLACEMENT_JSON" >&2
     exit 2
 fi
 mode=$1
@@ -24,6 +26,16 @@ if [[ "${XLA_FLAGS:-}" != *--xla_gpu_cuda_data_dir=* ]]; then
 fi
 export NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1 XLA_PYTHON_CLIENT_PREALLOCATE=false
 export PYTHONUNBUFFERED=1
+
+if [[ "$mode" == repeat ]]; then
+    placement=$(realpath "$3")
+    read -r microbatches microbatch_size <<< "$("$env_dir/bin/python" -c '
+import json, sys
+with open(sys.argv[1]) as stream:
+    placement = json.load(stream)
+print(placement["microbatches"], placement["microbatch_size"])
+' "$placement")"
+fi
 
 if [[ "$mode" != profile-worker ]]; then
     mkdir -p "$(dirname "$output")"
@@ -64,6 +76,9 @@ elif [[ "$mode" == baseline ]]; then
 elif [[ "$mode" == replay ]]; then
     unset ALPA_PROFILE_NVTX
     python "$driver" --microbatches 4 --timeout 3600 "${@:3}" --output "$output"
+elif [[ "$mode" == repeat ]]; then
+    unset ALPA_PROFILE_NVTX
+    python "$driver" --child --schedule zero_bubble --placement "$placement"         --microbatches "$microbatches" --microbatch-size "$microbatch_size"         --warmup 5 --steps 40 --result "$output/time-zero_bubble-$microbatches.json"
 else
     export ALPA_PROFILE_NVTX=1
     for count in 4 8 16; do
