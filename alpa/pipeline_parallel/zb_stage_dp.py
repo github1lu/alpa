@@ -73,3 +73,21 @@ def solve(candidates, layers, devices, batches, alpha, weight):
                     best_cost, best_plan = cost, plan
         suffix.cache_clear()
     return best_cost, best_plan
+
+
+
+def tune_parameters(evaluate):
+    """Coarse starts followed by strict local improvements at decreasing steps."""
+    seeds = [(0., 0.), (0., 1.), (1., 1.), (2., 1.), (2., 4.), (3., 4.)]
+    best = min(seeds, key=lambda pair: evaluate(*pair))
+    for alpha_step, weight_step in ((1., 2.), (.5, 1.), (.25, .5)):
+        while True:
+            alpha, weight = best
+            neighbors = [(alpha + da, weight + dw) for da, dw in (
+                (-alpha_step, 0), (alpha_step, 0), (0, -weight_step), (0, weight_step))
+                         if 0 <= alpha + da <= 3 and 0 <= weight + dw <= 4]
+            selected = min([best, *neighbors], key=lambda pair: evaluate(*pair))
+            if selected == best:
+                break
+            best = selected
+    return best

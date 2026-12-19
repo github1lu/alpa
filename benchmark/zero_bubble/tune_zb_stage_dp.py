@@ -10,7 +10,7 @@ from evaluate import simulate_stages
 from profiled_hill_climb import Stage, read_profiles, stage_option
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from alpa.pipeline_parallel.zb_stage_dp import candidates_from_profiles, solve
+from alpa.pipeline_parallel.zb_stage_dp import candidates_from_profiles, solve, tune_parameters
 
 
 def run(args):
@@ -68,18 +68,7 @@ def run(args):
                          simulated_reduction_pct=reduction, **metrics))
         return metrics["predicted_seconds"]
 
-    seeds = [(0., 0.), (0., 1.), (1., 1.), (2., 1.), (2., 4.), (3., 4.)]
-    best = min(seeds, key=lambda pair: evaluate(*pair))
-    for alpha_step, weight_step in ((1., 2.), (.5, 1.), (.25, .5)):
-        while True:
-            a, w = best
-            neighbors = [(a + da, w + dw) for da, dw in (
-                (-alpha_step, 0), (alpha_step, 0), (0, -weight_step), (0, weight_step))
-                         if 0 <= a + da <= 3 and 0 <= w + dw <= 4]
-            selected = min([best, *neighbors], key=lambda pair: evaluate(*pair))
-            if selected == best:
-                break
-            best = selected
+    best = tune_parameters(evaluate)
     ranking = sorted(
         ((replay(plan)["predicted_seconds"], identifier) for plan, identifier in plans.items()
          if replay(plan) is not None), key=lambda entry: entry[0])
