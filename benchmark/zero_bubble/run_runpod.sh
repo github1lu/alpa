@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -lt 2 || $# -gt 3 || ! "${1:-}" =~ ^(timing|profile|profile-worker)$ ||
-      ! "${3:-2}" =~ ^[24]$ ]]; then
+if [[ $# -lt 2 || ! "${1:-}" =~ ^(timing|baseline|profile|profile-worker)$ ]] ||
+   [[ "$1" != baseline && ( $# -gt 3 || ! "${3:-2}" =~ ^[24]$ ) ]]; then
     echo "Usage: bash $0 timing|profile NEW_OUTPUT_DIRECTORY [2|4]" >&2
+    echo "       bash $0 baseline NEW_OUTPUT_DIRECTORY [BENCHMARK_OPTIONS...]" >&2
     exit 2
 fi
 mode=$1
@@ -56,6 +57,9 @@ if [[ "$mode" == timing ]]; then
     unset ALPA_PROFILE_NVTX
     python "$driver" --pipeline-stages "$pipeline_stages" --microbatches 4,8,16 --warmup 5 --steps 20 \
         --timeout 300 --output "$output"
+elif [[ "$mode" == baseline ]]; then
+    unset ALPA_PROFILE_NVTX
+    python "$driver" --auto-layers 6 --microbatches 4 --warmup 5 --steps 20         --timeout 3600 "${@:3}" --output "$output"
 else
     export ALPA_PROFILE_NVTX=1
     for count in 4 8 16; do

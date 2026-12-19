@@ -1,5 +1,6 @@
 """Paired GPT-350M training benchmark for a four-GPU Alpa cluster."""
 from contextlib import nullcontext
+from dataclasses import asdict
 import argparse
 import json
 import math
@@ -59,24 +60,32 @@ def preflight():
                     capture_output=True, text=True, check=False).stdout.strip()))
 
 
-def make_workload(microbatches, microbatch_size, schedule, pipeline_stages):
-    import alpa
+def make_workload(args, placement):
     from benchmark_one_case_gpt_bert import (
         get_train_step, prepare_gpt_bert_input_and_model)
     from benchmark_parallel_utils import (
-        BenchmarkCase, UniformParallelArgs, get_pipeshard_parallel_method)
+        BenchmarkCase, LoadSolutionParallelArgs, SearchParallelArgs,
+        UniformParallelArgs, get_pipeshard_parallel_method)
     from suite_manual_gpt import gpt_specs
 
-    gpus_per_stage = 4 // pipeline_stages
-    case = BenchmarkCase(
-        microbatches * microbatch_size, gpt_specs["350M"],
-        microbatches, "uniform",
-        UniformParallelArgs(True, False, 1, gpus_per_stage, pipeline_stages, False))
+    if placement is not None:
+        mode = "load_solution"
+        parallel = LoadSolutionParallelArgs(
+            True, False, placement["auto_layers"], **placement["stage_option"])
+    elif args.auto_layers:
+        mode = "search"
+        parallel = SearchParallelArgs(True, False, args.auto_layers, {})
+    else:
+        mode = "uniform"
+        parallel = UniformParallelArgs(
+            True, False, 1, 4 // args.pipeline_stages, args.pipeline_stages, False)
+    case = BenchmarkCase(args.microbatches * args.microbatch_size,
+                         gpt_specs["350M"], args.microbatches, mode, parallel)
     method, remat, markers, stages = get_pipeshard_parallel_method(
-        case, 4, pipeline_schedule=schedule)
-    if any(tuple(shape) != (1, gpus_per_stage)
-           for shape in method.stage_option.submesh_logical_shapes):
-        raise RuntimeError(f"Expected {gpus_per_stage} GPUs per pipeline stage")
+        case, 4, pipeline_schedule=args.schedule)
+    if mode == "search":
+        method.stage_option.profile_fbw_costs = args.profile_fbw
+        method.stage_option.cached_profile_result = args.cached_profile
     state, batch, key = prepare_gpt_bert_input_and_model(
         "gpt", case, add_manual_remat=remat,
         add_manual_layer_marker=markers,
@@ -159,29 +168,51 @@ def run_child(args):
         mesh = get_global_cluster().get_virtual_physical_mesh(
             host_ids=[0], num_devices_per_host=4)
         set_global_virtual_physical_mesh(mesh)
-        train, state, batch, key, case = make_workload(
-            args.microbatches, args.microbatch_size, args.schedule,
-            args.pipeline_stages)
+        placement_file = Path(args.placement) if args.placement else None
+        placement = (json.loads(placement_file.read_text())
+                     if placement_file and placement_file.exists() else None)
+        if placement_file and placement is None and (
+                not args.auto_layers or args.schedule != "1f1b"):
+            raise ValueError("Only original Alpa 1F1B can select a missing placement")
+        if placement is not None and (
+                placement["microbatches"], placement["microbatch_size"]) != (
+                    args.microbatches, args.microbatch_size):
+            raise ValueError("Placement microbatch configuration differs")
+        train, state, batch, key, case = make_workload(args, placement)
         started = time.monotonic()
         executable = train.get_executable(state, batch, key)
         executable.sync()
         compile_seconds = time.monotonic() - started
-        gpus_per_stage = 4 // args.pipeline_stages
-        if (executable.schedule.name != args.schedule or
-                executable.num_mesh != args.pipeline_stages):
-            raise RuntimeError("Compiled schedule or stage count differs")
-        if any(mesh.num_devices != gpus_per_stage for mesh in executable.mesh_group):
-            raise RuntimeError(f"Each stage must use exactly {gpus_per_stage} GPUs")
+        mesh_sizes = [mesh.num_devices for mesh in executable.mesh_group]
+        stage_option = asdict(executable.pipeline_plan.manual_stage_option)
+        if placement_file and placement is None:
+            from alpa.pipeline_parallel import stage_profiling
+            from alpa.timer import timers
+            placement = dict(
+                auto_layers=args.auto_layers, microbatches=args.microbatches,
+                microbatch_size=args.microbatch_size, stage_option=stage_option,
+                profile_cache=stage_profiling.last_compute_cost_file_name,
+                dp_seconds=timers("stage-construction-dp").elapsed(),
+                selection_compile_seconds=compile_seconds)
+            placement_file.write_text(json.dumps(placement, indent=2))
+        if placement and json.loads(json.dumps(stage_option)) != json.loads(
+                json.dumps(placement["stage_option"])):
+            raise RuntimeError("Compiled stage placement differs from saved placement")
+        if executable.schedule.name != args.schedule or sum(mesh_sizes) != 4:
+            raise RuntimeError("Compiled schedule or device count differs")
+        if placement is None and mesh_sizes != [4 // args.pipeline_stages] * args.pipeline_stages:
+            raise RuntimeError("Compiled fixed mesh sizes differ")
         # Compilation may happen in remote workers. Record per-stage plans
         # when exposed by the compiled executable.
         objectives = [getattr(getattr(stage, "stage_plan", None),
                               "auto_sharding_objective", None)
                       for stage in executable.stages]
-        if gpus_per_stage > 1 and all(value is None for value in objectives):
+        if max(mesh_sizes) > 1 and all(value is None for value in objectives):
             raise RuntimeError("No ILP objective was recorded in stage plans")
         result = dict(status="ok", hardware=hardware, schedule=args.schedule,
-                      pipeline_stages=args.pipeline_stages,
-                      gpus_per_stage=gpus_per_stage,
+                      pipeline_stages=len(mesh_sizes),
+                      gpus_per_stage=(mesh_sizes[0] if len(set(mesh_sizes)) == 1 else None),
+                      mesh_sizes=mesh_sizes, placement=placement,
                       microbatches=args.microbatches,
                       microbatch_size=args.microbatch_size,
                       sequence_length=case.model_config.seq_len,
@@ -256,12 +287,21 @@ def launch(args, schedule, microbatches, check_dir=None, reference=None):
                "--warmup", str(args.warmup), "--steps", str(args.steps),
                "--atol", str(args.atol), "--rtol", str(args.rtol),
                "--result", str(target)]
+    if args.auto_layers or args.placement_dir:
+        placement_dir = Path(args.placement_dir).resolve() if args.placement_dir else output
+        command += ["--placement", str(placement_dir / f"placement-{microbatches}.json")]
+    if args.auto_layers:
+        command += ["--auto-layers", str(args.auto_layers)]
+    if args.profile_fbw:
+        command += ["--profile-fbw"]
+    if args.cached_profile:
+        command += ["--cached-profile", str(Path(args.cached_profile).resolve())]
     if check_dir:
         command += ["--check", "--check-dir", str(check_dir)]
     if reference:
         command += ["--reference", str(reference)]
     print("Running", name, flush=True)
-    completed = subprocess.run(command, cwd=ROOT, timeout=args.timeout)
+    completed = subprocess.run(command, cwd=output, timeout=args.timeout)
     report = json.loads(target.read_text()) if target.exists() else {
         "status": "failed", "error": f"Driver exit {completed.returncode}"}
     if completed.returncode or report["status"] != "ok":
@@ -274,6 +314,12 @@ def main():
     parser.add_argument("--microbatches", default="4,8,16")
     parser.add_argument("--microbatch-size", type=int, default=1)
     parser.add_argument("--pipeline-stages", type=int, choices=(2, 4), default=2)
+    placement_mode = parser.add_mutually_exclusive_group()
+    placement_mode.add_argument("--auto-layers", type=int)
+    placement_mode.add_argument("--placement-dir")
+    parser.add_argument("--placement", help=argparse.SUPPRESS)
+    parser.add_argument("--profile-fbw", action="store_true")
+    parser.add_argument("--cached-profile")
     parser.add_argument("--warmup", type=int, default=5)
     parser.add_argument("--steps", type=int, default=20)
     parser.add_argument("--atol", type=float, default=1e-2)
@@ -303,6 +349,10 @@ def main():
             min(args.microbatch_size, args.steps, args.timeout) < 1 or
             args.warmup < 1 or min(args.atol, args.rtol) < 0):
         parser.error("Invalid benchmark sizes or tolerances")
+    if args.cached_profile and (not args.auto_layers or len(counts) != 1):
+        parser.error("--cached-profile requires auto search for one microbatch count")
+    if args.profile_fbw and not args.auto_layers:
+        parser.error("--profile-fbw requires --auto-layers")
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     summary = dict(config=vars(args), cases=[])
