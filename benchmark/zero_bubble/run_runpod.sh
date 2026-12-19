@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -lt 2 || ! "${1:-}" =~ ^(timing|baseline|profile|profile-worker)$ ]] ||
-   [[ "$1" != baseline && ( $# -gt 3 || ! "${3:-2}" =~ ^[24]$ ) ]]; then
+if [[ $# -lt 2 || ! "${1:-}" =~ ^(timing|baseline|replay|profile|profile-worker)$ ]] ||
+   [[ "$1" != baseline && "$1" != replay && ( $# -gt 3 || ! "${3:-2}" =~ ^[24]$ ) ]]; then
     echo "Usage: bash $0 timing|profile NEW_OUTPUT_DIRECTORY [2|4]" >&2
-    echo "       bash $0 baseline NEW_OUTPUT_DIRECTORY [BENCHMARK_OPTIONS...]" >&2
+    echo "       bash $0 baseline|replay NEW_OUTPUT_DIRECTORY [BENCHMARK_OPTIONS...]" >&2
     exit 2
 fi
 mode=$1
@@ -23,6 +23,7 @@ if [[ "${XLA_FLAGS:-}" != *--xla_gpu_cuda_data_dir=* ]]; then
     export XLA_FLAGS="${XLA_FLAGS:+$XLA_FLAGS }--xla_gpu_cuda_data_dir=$nvidia_root/cuda_nvcc"
 fi
 export NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1 XLA_PYTHON_CLIENT_PREALLOCATE=false
+export PYTHONUNBUFFERED=1
 
 if [[ "$mode" != profile-worker ]]; then
     mkdir -p "$(dirname "$output")"
@@ -60,6 +61,9 @@ if [[ "$mode" == timing ]]; then
 elif [[ "$mode" == baseline ]]; then
     unset ALPA_PROFILE_NVTX
     python "$driver" --auto-layers 6 --microbatches 4 --warmup 5 --steps 20         --timeout 3600 "${@:3}" --output "$output"
+elif [[ "$mode" == replay ]]; then
+    unset ALPA_PROFILE_NVTX
+    python "$driver" --microbatches 4 --timeout 3600 "${@:3}" --output "$output"
 else
     export ALPA_PROFILE_NVTX=1
     for count in 4 8 16; do

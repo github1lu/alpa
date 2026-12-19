@@ -275,10 +275,11 @@ def run_child(args):
         alpa.shutdown()
 
 
-def launch(args, schedule, microbatches, check_dir=None, reference=None):
+def launch(args, schedule, microbatches, check_dir=None, reference=None,
+           placement_dir=None, name_prefix=""):
     output = Path(args.output).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    name = f"{'check' if check_dir else 'time'}-{schedule}-{microbatches}"
+    name = name_prefix + f"{'check' if check_dir else 'time'}-{schedule}-{microbatches}"
     target = output / f"{name}.json"
     command = [sys.executable, str(Path(__file__).resolve()), "--child",
                "--schedule", schedule, "--microbatches", str(microbatches),
@@ -287,9 +288,10 @@ def launch(args, schedule, microbatches, check_dir=None, reference=None):
                "--warmup", str(args.warmup), "--steps", str(args.steps),
                "--atol", str(args.atol), "--rtol", str(args.rtol),
                "--result", str(target)]
-    if args.auto_layers or args.placement_dir:
-        placement_dir = Path(args.placement_dir).resolve() if args.placement_dir else output
-        command += ["--placement", str(placement_dir / f"placement-{microbatches}.json")]
+    placement_dir = placement_dir or args.placement_dir
+    if args.auto_layers or placement_dir:
+        directory = Path(placement_dir).resolve() if placement_dir else output
+        command += ["--placement", str(directory / f"placement-{microbatches}.json")]
     if args.auto_layers:
         command += ["--auto-layers", str(args.auto_layers)]
     if args.profile_fbw:
@@ -317,6 +319,7 @@ def main():
     placement_mode = parser.add_mutually_exclusive_group()
     placement_mode.add_argument("--auto-layers", type=int)
     placement_mode.add_argument("--placement-dir")
+    parser.add_argument("--reference-placement-dir")
     parser.add_argument("--placement", help=argparse.SUPPRESS)
     parser.add_argument("--profile-fbw", action="store_true")
     parser.add_argument("--cached-profile")
@@ -349,6 +352,8 @@ def main():
             min(args.microbatch_size, args.steps, args.timeout) < 1 or
             args.warmup < 1 or min(args.atol, args.rtol) < 0):
         parser.error("Invalid benchmark sizes or tolerances")
+    if args.reference_placement_dir and not args.placement_dir:
+        parser.error("--reference-placement-dir requires --placement-dir")
     if args.cached_profile and (not args.auto_layers or len(counts) != 1):
         parser.error("--cached-profile requires auto search for one microbatch count")
     if args.profile_fbw and not args.auto_layers:
@@ -359,7 +364,13 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix="alpa-check-", dir=output) as temp:
             baseline = Path(temp) / "baseline"
-            launch(args, "1f1b", counts[0], check_dir=baseline)
+            if args.reference_placement_dir:
+                launch(args, "1f1b", counts[0], check_dir=baseline,
+                       placement_dir=args.reference_placement_dir, name_prefix="original-")
+                launch(args, "1f1b", counts[0],
+                       check_dir=Path(temp) / "candidate-1f1b", reference=baseline)
+            else:
+                launch(args, "1f1b", counts[0], check_dir=baseline)
             launch(args, "zero_bubble", counts[0],
                    check_dir=Path(temp) / "candidate", reference=baseline)
         for count in counts:
