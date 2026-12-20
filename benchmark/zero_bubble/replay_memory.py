@@ -34,6 +34,7 @@ def memory_events(trace, stages, *, count_proxy=False):
     for seq, (stage, batch, phase, start, end) in enumerate(trace):
         model = stages[stage]
         key = str(batch)
+        retire = []
         # Reserve a B-produced bridge before B retires its input.
         # This conservative convention includes possible coexistence at B.
         if phase == "F":
@@ -42,16 +43,16 @@ def memory_events(trace, stages, *, count_proxy=False):
         elif phase == "B":
             if not count_proxy:
                 emit(start, seq, stage, "allocate", key + "-bridge", model.bridge, "B-to-W")
-                emit(end, seq, stage, "release", key + "-b")
+                retire.append(key + "-b")
         elif phase == "W":
             if count_proxy:
-                emit(end, seq, stage, "release", key + "-b")
+                retire.append(key + "-b")
             else:
-                emit(end, seq, stage, "release", key + "-bridge")
-            emit(end, seq, stage, "release", key + "-w")
+                retire.append(key + "-bridge")
+            retire.append(key + "-w")
         elif phase == "BW":
-            emit(end, seq, stage, "release", key + "-b")
-            emit(end, seq, stage, "release", key + "-w")
+            retire.append(key + "-b")
+            retire.append(key + "-w")
         else:
             raise ValueError(f"Unknown phase {phase}")
         scratch = {"F": model.scratch_f, "B": model.scratch_b, "W": model.scratch_w,
@@ -59,7 +60,10 @@ def memory_events(trace, stages, *, count_proxy=False):
         name = key + "-" + phase + "-scratch"
         # Scratch is ephemeral for each task, including zero-duration tasks.
         emit(start, seq, stage, "allocate", name, scratch, "scratch")
-        emit(end, seq, stage, "release", name)
+        # At a tied start/end timestamp this task acquires its working set
+        # before its retirements. The next task can reuse the retired bytes.
+        for handle in (*retire, name):
+            emit(end, seq, stage, "release", handle)
 
     drain = max((end for _, _, _, _, end in trace), default=0.)
     for stage, model in enumerate(stages):

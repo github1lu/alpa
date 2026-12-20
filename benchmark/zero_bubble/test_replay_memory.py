@@ -29,3 +29,22 @@ class ReplayMemoryTest(unittest.TestCase):
         split = replay_memory(fused, [model])["0"]
         self.assertEqual(split["peak_categories"], {"persistent": 100, "apply": 75})
         self.assertEqual(split["final_bytes"], 100)
+
+
+    def test_instantaneous_backward_keeps_inputs_until_scratch_is_reserved(self):
+        # One split stage, with instantaneous B and W in trace order.
+        f = (0, 0, "F", 0, 1)
+        b = (0, 0, "B", 1, 1)
+        w = (0, 0, "W", 1, 1)
+        model = StageMemory(100, 7, 8, 9, 0, 8, 4, 0)
+        peak = replay_memory([f, b, w], [model])["0"]["peak_bytes"]
+        self.assertEqual(peak, 132)  # persistent + both F inputs + bridge + B scratch
+
+    def test_instantaneous_w_and_bw_keep_their_inputs_during_scratch(self):
+        f = (0, 0, "F", 0, 1)
+        b = (0, 0, "B", 1, 2)
+        w = (0, 0, "W", 2, 2)
+        model = StageMemory(100, 7, 8, 9, 0, 0, 20, 0)
+        self.assertEqual(replay_memory([f, b, w], [model])["0"]["peak_bytes"], 137)
+        bw = (0, 0, "BW", 1, 1)
+        self.assertEqual(replay_memory([f, bw], [model])["0"]["peak_bytes"], 135)
