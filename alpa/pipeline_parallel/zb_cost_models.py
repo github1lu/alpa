@@ -47,8 +47,12 @@ class CostModel:
             + (self.secondary * max(map(self.critical, plan)) if self.family == "critical" else 0.))
 
 
-def solve(candidates, layers, devices, batches, model):
-    """Enumerate the finite workload and critical ceilings, then solve suffixes."""
+def solve(candidates, layers, devices, batches, model, *, boundary_penalty=None):
+    """Solve the surrogate with optional additive, nonnegative adjacent edge costs.
+
+    The callback receives two consecutive stage candidates and returns seconds
+    for that pair's contribution to the complete placement objective.
+    """
     if model.family not in ("bubble", "split_bubble", "critical", "position", "adjacent"):
         raise ValueError(f"Unknown objective {model.family}")
     if not all(math.isfinite(x) and x >= 0
@@ -65,7 +69,18 @@ def solve(candidates, layers, devices, batches, model):
         criticals.add(critical)
     uses_critical_peak = model.family == "critical" and model.secondary > 0
     critical_limits = sorted(criticals) if uses_critical_peak else (math.inf,)
-    uses_edges = model.family == "adjacent" and (model.primary > 0 or model.secondary > 0)
+    uses_edges = (boundary_penalty is not None or
+                  (model.family == "adjacent" and (model.primary > 0 or model.secondary > 0)))
+
+    @lru_cache(None)
+    def boundary(left, right):
+        if boundary_penalty is None or left is None:
+            return 0.
+        value = boundary_penalty(left, right)
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("Expected finite nonnegative boundary cost")
+        return value
+
     best, selected = math.inf, None
 
     for cap in sorted(workloads):
@@ -89,7 +104,8 @@ def solve(candidates, layers, devices, batches, model):
                         rest, tail = suffix(stage.end, left - stage.devices, stages - 1,
                                             stage if uses_edges else None)
                         cost = (rest + model.stage_cost(stage, depth, depth - stages)
-                                + model.edge_cost(previous, stage))
+                                + model.edge_cost(previous, stage)
+                                + boundary(previous, stage))
                         if cost < low:
                             low, plan = cost, (stage, *tail)
                     return low, plan
@@ -97,7 +113,8 @@ def solve(candidates, layers, devices, batches, model):
                 _, plan = suffix(0, devices, depth, None)
                 suffix.cache_clear()
                 if plan:
-                    value = model.score(plan, batches)
+                    value = model.score(plan, batches) + sum(
+                        boundary(left, right) for left, right in zip(plan, plan[1:]))
                     if value < best:
                         best, selected = value, plan
     return best, selected

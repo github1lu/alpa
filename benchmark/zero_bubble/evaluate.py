@@ -68,9 +68,20 @@ def simulate(n, m, costs, transfer, split, native=False, match_peak=False,
 
 
 def simulate_stages(stage_costs, m, transfer, split, native=False,
-                    match_peak=False, split_overhead=0., integrated=False):
-    """Dispatch the earliest runnable task using each stage's F/B/W costs."""
+                    match_peak=False, split_overhead=0., integrated=False,
+                    edge_transfers=None):
+    """Replay F/B/W costs with optional directional delays in seconds.
+
+    Each pair adds (forward, backward) delay across an adjacent boundary
+    on top of the scalar transfer delay. Transfers do not reserve a resource.
+    """
     n = len(stage_costs)
+    if edge_transfers is None:
+        edge_transfers = ((0., 0.),) * (n - 1)
+    if (len(edge_transfers) != n - 1 or
+            any(len(pair) != 2 or not all(math.isfinite(x) and x >= 0 for x in pair)
+                for pair in edge_transfers)):
+        raise ValueError("Expected a finite nonnegative delay pair for each edge")
     durations = [dict(F=f, B=b, W=w + split_overhead, BW=b + w)
                  for f, b, w in stage_costs]
     orders = None if split else baseline_orders(n, m, native)
@@ -100,12 +111,12 @@ def simulate_stages(stage_costs, m, transfer, split, native=False,
                 ready = free[i]
                 if op == "F" and i:
                     ready = max(ready, done.get((i-1, "F", batch), math.inf)
-                                + transfer)
+                                + transfer + edge_transfers[i - 1][0])
                 elif op in ("B", "BW"):
                     ready = max(ready, done.get((i, "F", batch), math.inf))
                     if i < n-1:
                         ready = max(ready, done.get((i+1, backward, batch),
-                                                    math.inf) + transfer)
+                                                    math.inf) + transfer + edge_transfers[i][1])
                 elif op == "W":
                     ready = max(ready, done.get((i, "B", batch), math.inf))
                 if math.isfinite(ready):
