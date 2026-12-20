@@ -72,7 +72,8 @@ if [[ "$mode" == timing ]]; then
         --timeout 300 --output "$output"
 elif [[ "$mode" == baseline ]]; then
     unset ALPA_PROFILE_NVTX
-    python "$driver" --auto-layers 6 --microbatches 4 --warmup 5 --steps 20         --timeout 3600 "${@:3}" --output "$output"
+    python "$driver" --auto-layers "${ALPA_AUTO_LAYERS:-6}" --microbatches 4 \
+        --warmup 5 --steps 20 --timeout 3600 "${@:3}" --output "$output"
 elif [[ "$mode" == replay ]]; then
     unset ALPA_PROFILE_NVTX
     python "$driver" --microbatches 4 --timeout 3600 "${@:3}" --output "$output"

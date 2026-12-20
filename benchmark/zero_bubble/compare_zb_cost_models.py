@@ -65,15 +65,21 @@ def placement_key(plan):
     return tuple(Stage(*stage[:4]) for stage in plan)
 
 
-def compare(snapshot):
+def compare(snapshot, frozen=None, finalist_dir=None):
     pool = enumerate_pool(snapshot)
     plans = pool["plans"]
     placement = snapshot["placement"]
     batches = placement["microbatches"]
     layers = placement["auto_layers"]
     devices = sum(map(math.prod, placement["stage_option"]["submesh_physical_shapes"]))
-    original = next(key for key, row in plans.items()
-                    if row["stage_option"] == placement["stage_option"])
+    original = next((key for key, row in plans.items()
+                     if row["stage_option"] == placement["stage_option"]), None)
+    if original is None:
+        stage_count = len(placement["stage_option"]["forward_stage_layer_ids"])
+        raise ValueError(
+            f"Original Alpa selected {stage_count} stages and its placement is "
+            "outside the profile-screened pool of pipeline placements. "
+            f"Screen counts: {pool['counts']}")
     candidates = [dp.Candidate(*row["stage"], row["devices"], row["limit"], *row["phases"])
                   for row in snapshot["profiles"] if None not in row["phases"] and row["limit"] >= 0]
     by_stage = {Stage(*stage[:4]): stage for stage in candidates}
@@ -114,18 +120,14 @@ def compare(snapshot):
                     replay_seconds=replay(key), dp_seconds=dp_seconds)
 
     groups = defaultdict(list)
-    for model in settings():
+    initial_models = (settings() if frozen is None else
+                      [models.CostModel(**row["model"])
+                       for row in frozen["analytical"].values()])
+    for model in initial_models:
         trial(model)
         groups[label(model)].append(model)
     coarse_count = trial.cache_info().misses
     primary = ("bubble", "split_bubble", "critical_sum", "critical_peak", "critical_combined")
-    promote = set()
-    primary_plans = {trial(model)["placement"] for family in primary for model in groups[family]}
-    best_primary = min(replay(key) for key in primary_plans)
-    for family in ("position", "adjacent"):
-        if any(trial(model)["placement"] not in primary_plans
-               and trial(model)["replay_seconds"] <= best_primary * 1.005 for model in groups[family]):
-            promote.add(family)
 
     def improve(members, start):
         best = min(members, key=lambda model: trial(model)["replay_seconds"])
@@ -152,13 +154,24 @@ def compare(snapshot):
                 best = selected
         return best
 
-    for family, members in groups.items():
-        if family in (*primary, *promote):
-            # Freeze the alternatives for stage zero as separate tuning tracks.
-            for front in {model.combined_front for model in members}:
-                track = [model for model in members if model.combined_front == front]
-                improve(track, family)
-                members.extend(model for model in track if model not in members)
+    if frozen is None:
+        promote = set()
+        primary_plans = {trial(model)["placement"] for family in primary for model in groups[family]}
+        best_primary = min(replay(key) for key in primary_plans)
+        for family in ("position", "adjacent"):
+            if any(trial(model)["placement"] not in primary_plans
+                   and trial(model)["replay_seconds"] <= best_primary * 1.005 for model in groups[family]):
+                promote.add(family)
+
+        for family, members in groups.items():
+            if family in (*primary, *promote):
+                # Freeze the alternatives for stage zero as separate tuning tracks.
+                for front in {model.combined_front for model in members}:
+                    track = [model for model in members if model.combined_front == front]
+                    improve(track, family)
+                    members.extend(model for model in track if model not in members)
+    else:
+        promote = set(frozen["promoted"])
     family_winners = {family: min(members, key=lambda model: trial(model)["replay_seconds"])
                       for family, members in groups.items()}
     analytical = {family: trial(model) for family, model in family_winners.items()}
@@ -166,7 +179,8 @@ def compare(snapshot):
     family_ids = {family: sorted({trial(model)["placement"] for model in members})
                   for family, members in groups.items()}
     generators = [family_winners[family] for family in (*primary, *sorted(promote))]
-    best_model = min(generators, key=lambda model: trial(model)["replay_seconds"])
+    best_model = (min(generators, key=lambda model: trial(model)["replay_seconds"])
+                  if frozen is None else family_winners[frozen["best_single_generator"]])
 
     def top_k(models_to_use):
         # Put each DP winner first in its ranking, including in score ties.
@@ -183,30 +197,52 @@ def compare(snapshot):
     best_by_depth = {depth: min((key for key in plans if len(plans[key]["stages"]) == depth),
                                 key=lambda key: (replay(key), key))
                      for depth, counts in pool["counts"].items() if counts["feasible"]}
+    finalist_k = 3 if frozen is not None else K_VALUES[-1]
+    rerank_finalists = [row["winner"] for rows in rerank.values()
+                        for row in rows if row["k"] == finalist_k]
     finalists = list(dict.fromkeys([
-        original, trial(best_model)["placement"], full_winner,
-        rerank["single_family"][-1]["winner"], rerank["cross_family"][-1]["winner"],
+        original, trial(best_model)["placement"],
+        # Keep the exhaustive winner as a separate diagnostic in frozen runs.
+        *([full_winner] if frozen is None else []),
+        *rerank_finalists,
         *(key for depth, key in best_by_depth.items()
-          if depth < 4 and replay(key) <= replay(full_winner) * 1.05)]))
+          if frozen is None and depth < 4 and replay(key) <= replay(full_winner) * 1.05)]))
     full_ties = [key for key in plans if math.isclose(
         replay(key), replay(full_winner), rel_tol=1e-12, abs_tol=1e-12)]
     sensitivity = {key: {transfer: replay(key, transfer) for transfer in TRANSFER_MS}
                    for key in dict.fromkeys([*finalists, *best_by_depth.values()])}
+    if finalist_dir is not None:
+        finalist_dir.mkdir(parents=True, exist_ok=False)
+        for key in finalists:
+            directory = finalist_dir / key
+            directory.mkdir()
+            selected = dict(placement, stage_option=plans[key]["stage_option"])
+            path = directory / f"placement-{batches}.json"
+            path.write_text(json.dumps(selected, indent=2) + "\n")
     return dict(original=original, counts=pool["counts"], microbatches=batches,
+                auto_layers=layers, frozen=frozen is not None,
+                cache_sha256=snapshot.get("cache_sha256"),
                 coarse_trials=coarse_count, settings=setting_rows, analytical=analytical,
                 unique_placements_by_family=family_ids, promoted=sorted(promote),
                 replay_seconds=replay_time, rerank=rerank, full_pool_winner=full_winner,
                 full_pool_ties=full_ties, best_single_generator=label(best_model),
-                best_by_depth=best_by_depth, finalists=finalists, sensitivity=sensitivity)
+                best_by_depth=best_by_depth, finalist_k=finalist_k,
+                finalists=finalists, sensitivity=sensitivity)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--frozen-from", type=Path,
+                        help="Reuse selected objectives and reranking generators from this report")
+    parser.add_argument("--finalist-dir", type=Path,
+                        help="Write ready-to-replay placements under a new directory")
     args = parser.parse_args()
     snapshot = json.loads(args.snapshot.read_text())
-    args.output.write_text(json.dumps(compare(snapshot), indent=2) + "\n")
+    frozen = json.loads(args.frozen_from.read_text()) if args.frozen_from else None
+    result = compare(snapshot, frozen=frozen, finalist_dir=args.finalist_dir)
+    args.output.write_text(json.dumps(result, indent=2) + "\n")
 
 
 if __name__ == "__main__":
