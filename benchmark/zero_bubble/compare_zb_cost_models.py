@@ -209,6 +209,14 @@ def compare(snapshot, frozen=None, finalist_dir=None):
           if frozen is None and depth < 4 and replay(key) <= replay(full_winner) * 1.05)]))
     full_ties = [key for key in plans if math.isclose(
         replay(key), replay(full_winner), rel_tol=1e-12, abs_tol=1e-12)]
+    original_time = replay_time[original]
+    original_ties = sum(math.isclose(seconds, original_time, rel_tol=1e-12,
+                                     abs_tol=1e-12)
+                        for seconds in replay_time.values())
+    original_rank = 1 + sum(seconds < original_time and not math.isclose(
+        seconds, original_time, rel_tol=1e-12, abs_tol=1e-12)
+                            for seconds in replay_time.values())
+    finalist_deltas = {key: replay_time[key] - original_time for key in finalists}
     sensitivity = {key: {transfer: replay(key, transfer) for transfer in TRANSFER_MS}
                    for key in dict.fromkeys([*finalists, *best_by_depth.values()])}
     if finalist_dir is not None:
@@ -225,6 +233,9 @@ def compare(snapshot, frozen=None, finalist_dir=None):
                 coarse_trials=coarse_count, settings=setting_rows, analytical=analytical,
                 unique_placements_by_family=family_ids, promoted=sorted(promote),
                 replay_seconds=replay_time, rerank=rerank, full_pool_winner=full_winner,
+                original_replay_rank=original_rank, original_replay_tie_count=original_ties,
+                finalist_replay_delta_seconds=finalist_deltas,
+                full_pool_replay_delta_seconds=replay_time[full_winner] - original_time,
                 full_pool_ties=full_ties, best_single_generator=label(best_model),
                 best_by_depth=best_by_depth, finalist_k=finalist_k,
                 finalists=finalists, sensitivity=sensitivity)
