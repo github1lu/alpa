@@ -83,27 +83,34 @@ def maximum_prefix(parents, weights):
     return positive-flow, witness
 
 
-def peak_bound(parents, storage):
-    """Maximum high-water for each device under the declared storage graph."""
-    order = validate_events(parents)
-    storage = list(storage)
-    # Each event's bitset contains its ancestors and itself. A single
-    # forward pass checks the release of all tracked storage intervals.
+def ancestry_masks(parents, order, index):
+    """Encode each node's causal ancestry, including the node itself."""
     masks = {}
-    index = {event: 1 << position for position, event in enumerate(order)}
     for event in order:
         mask = index[event]
         for parent in parents[event]:
             mask |= masks[parent]
         masks[event] = mask
+    return masks
 
+
+def validate_storage(item, index, masks):
+    if type(item.size) is not int or item.size < 0:
+        raise ValueError("Expected nonnegative integer storage bytes")
+    if item.allocate not in index or item.release not in index or item.allocate == item.release:
+        raise ValueError("Storage requires distinct known allocation and release events")
+    if not masks[item.release] & index[item.allocate]:
+        raise ValueError("Storage release is not causally after allocation")
+
+
+def peak_bound(parents, storage):
+    """Maximum high-water for each device under the declared storage graph."""
+    order = validate_events(parents)
+    storage = list(storage)
+    index = {event: 1 << position for position, event in enumerate(order)}
+    masks = ancestry_masks(parents, order, index)
     for item in storage:
-        if type(item.size) is not int or item.size < 0:
-            raise ValueError("Expected nonnegative integer storage bytes")
-        if item.allocate not in index or item.release not in index or item.allocate == item.release:
-            raise ValueError("Storage requires distinct known allocation and release events")
-        if not masks[item.release] & index[item.allocate]:
-            raise ValueError("Storage release is not causally after allocation")
+        validate_storage(item, index, masks)
 
     weights = {}
     for item in storage:
@@ -111,3 +118,66 @@ def peak_bound(parents, storage):
         device[item.allocate] = device.get(item.allocate, 0) + item.size
         device[item.release] = device.get(item.release, 0) - item.size
     return {device: maximum_prefix(parents, values) for device, values in weights.items()}
+
+
+def project_dependencies(parents, order, selected):
+    """Contract paths through omitted vertices in topological order."""
+    retained = {}
+    nearest = {}
+    for node in order:
+        deps = set()
+        for parent in parents[node]:
+            deps.update(nearest[parent])
+        if node in selected:
+            retained[node] = deps
+            nearest[node] = {node}
+        else:
+            nearest[node] = deps
+    return retained
+
+
+class ProjectedMemory:
+    """Prepare a causal graph once for repeated physical byte assignments."""
+
+    def __init__(self, parents, storage):
+        self.parents = parents
+        self.storage = tuple(storage)
+        order = validate_events(parents)
+        positions = {event: 1 << i for i, event in enumerate(order)}
+        ancestors = ancestry_masks(parents, order, positions)
+        by_device = {}
+        for i, item in enumerate(self.storage):
+            validate_storage(item, positions, ancestors)
+            by_device.setdefault(item.device, []).append(i)
+        self.by_device = by_device
+        self.graphs = {}
+        for device, entries in by_device.items():
+            endpoints = {edge for i in entries
+                         for edge in (self.storage[i].allocate, self.storage[i].release)}
+            self.graphs[device] = project_dependencies(parents, order, endpoints)
+
+    def query_device(self, device, sizes):
+        weights = {}
+        for i in self.by_device[device]:
+            size = sizes[i]
+            if type(size) is not int or size < 0:
+                raise ValueError("Expected nonnegative integer storage bytes")
+            item = self.storage[i]
+            weights[item.allocate] = weights.get(item.allocate, 0) + size
+            weights[item.release] = weights.get(item.release, 0) - size
+        return maximum_prefix(self.graphs[device], weights)
+
+    def query(self, sizes):
+        if len(sizes) != len(self.storage):
+            raise ValueError("Expected one size per physical storage interval")
+        return {device: self.query_device(device, sizes) for device in self.graphs}
+
+    def lift(self, witness):
+        frontier = list(witness)
+        full = set(frontier)
+        while frontier:
+            for parent in self.parents[frontier.pop()]:
+                if parent not in full:
+                    full.add(parent)
+                    frontier.append(parent)
+        return full

@@ -44,7 +44,7 @@ def small_oracles():
     return rows
 
 
-def pipeline_graph(depth, batches, memory_query=peak_bound):
+def pipeline_inputs(depth, batches):
     costs = [(11+i%5, 4+i%7, 7+i%8) for i in range(depth)]
     f, b, w = costs[0]
     costs[0] = f, 0, b+w
@@ -83,6 +83,11 @@ def pipeline_graph(depth, batches, memory_query=peak_bound):
     order = {key: i for i, key in enumerate(timeline)}
     given = sorted(parents, key=lambda event: (timeline[event[0]][event[1]],
                                                 order[event[0]], event[1]))
+    return parents, locked, storage, given
+
+
+def pipeline_graph(depth, batches, memory_query=peak_bound):
+    parents, locked, storage, given = pipeline_inputs(depth, batches)
     ready = set()
     high_water = defaultdict(int)
     current = defaultdict(int)
