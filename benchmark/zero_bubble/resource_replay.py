@@ -19,15 +19,16 @@ def schedule(tasks):
 
     Link tags model independent serial resources. The caller supplies any
     per-mesh dependencies and determines which links share a resource.
+    Integer durations use exact integer timestamps throughout.
     """
     children = defaultdict(list)
     left, release = {}, {}
     waiting = []
     for key, task in tasks.items():
         left[key] = len(task.parents)
-        release[key] = 0.
+        release[key] = 0
         if not task.parents:
-            heapq.heappush(waiting, (0., key))
+            heapq.heappush(waiting, (0, key))
         for parent in task.parents:
             if parent not in tasks:
                 raise ValueError(f"Missing parent {parent}")
@@ -37,7 +38,7 @@ def schedule(tasks):
     while waiting:
         candidate_start, key = heapq.heappop(waiting)
         task = tasks[key]
-        available = busy_until.get(task.resource, 0.)
+        available = busy_until.get(task.resource, 0)
         if candidate_start < available:
             heapq.heappush(waiting, (available, key))
             continue
