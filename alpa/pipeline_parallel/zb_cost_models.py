@@ -47,11 +47,13 @@ class CostModel:
             + (self.secondary * max(map(self.critical, plan)) if self.family == "critical" else 0.))
 
 
-def solve(candidates, layers, devices, batches, model, *, boundary_penalty=None):
+def solve(candidates, layers, devices, batches, model, *, boundary_penalty=None,
+          stage_allowed=None):
     """Solve the surrogate with optional additive, nonnegative adjacent edge costs.
 
     The callback receives two consecutive stage candidates and returns seconds
     for that pair's contribution to the complete placement objective.
+    The optional stage predicate receives (candidate, total depth, position).
     """
     if model.family not in ("bubble", "split_bubble", "critical", "position", "adjacent"):
         raise ValueError(f"Unknown objective {model.family}")
@@ -83,6 +85,10 @@ def solve(candidates, layers, devices, batches, model, *, boundary_penalty=None)
 
     best, selected = math.inf, None
 
+    @lru_cache(None)
+    def allowed(stage, depth, index):
+        return stage_allowed is None or stage_allowed(stage, depth, index)
+
     for cap in sorted(workloads):
         if batches * cap >= best:
             break
@@ -99,7 +105,8 @@ def solve(candidates, layers, devices, batches, model, *, boundary_penalty=None)
                     low, plan = math.inf, ()
                     for stage, load, critical in by_start[start]:
                         if (load > cap or critical > critical_cap or stage.devices > left
-                                or stage.limit < stages - 1):
+                                or stage.limit < stages - 1
+                                or not allowed(stage, depth, depth - stages)):
                             continue
                         rest, tail = suffix(stage.end, left - stage.devices, stages - 1,
                                             stage if uses_edges else None)
