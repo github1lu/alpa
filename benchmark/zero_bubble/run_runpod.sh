@@ -16,6 +16,8 @@ script=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0
 repo=$(git -C "$(dirname "$script")" rev-parse --show-toplevel)
 env_dir=${ALPA_RUNPOD_ENV:-/workspace/alpa-env}
 export PATH="$env_dir/bin:$PATH"
+# Ray workers must import Alpa from the same checkout as the driver.
+export PYTHONPATH="$repo${PYTHONPATH:+:$PYTHONPATH}"
 nvidia_root=$("$env_dir/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/nvidia
 for lib in "$nvidia_root"/*/lib; do
     export LD_LIBRARY_PATH="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
