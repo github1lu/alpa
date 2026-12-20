@@ -34,13 +34,14 @@ def baseline():
 
 
 def study(previous):
-    from resource_replay import replay_links, schedule
+    from resource_replay import link_tasks, schedule
 
     rows = []
     for case in previous["cases"]:
         costs, batches, edges = case["costs"], case["microbatches"], case["edge_delays"]
         depth = len(costs)
-        unreserved, _ = replay_links(costs, batches, edges)
+        tasks = link_tasks(costs, batches, edges)
+        unreserved = max(end for _, end in schedule(tasks).values())
         assert abs(unreserved - case["baseline_seconds"]) < 1e-9, case
         results = {}
         for policy, resources in (
@@ -48,7 +49,16 @@ def study(previous):
                 ("per_direction", [(f"{i}-f", f"{i}-b") for i in range(depth-1)]),
                 ("per_edge_shared", [(str(i), str(i)) for i in range(depth-1)]),
                 ("all_edges_shared", [("fabric", "fabric")] * (depth-1))):
-            elapsed, trace = replay_links(costs, batches, edges, resources)
+            tasks = link_tasks(costs, batches, edges, resources)
+            trace = schedule(tasks)
+            elapsed = max(end for _, end in trace.values())
+            last_finish = {}
+            for key, (start, end) in trace.items():
+                task = tasks[key]
+                assert all(trace[parent][1] <= start + 1e-12 for parent in task.parents)
+                if task.resource is not None:
+                    assert last_finish.get(task.resource, 0.) <= start + 1e-12
+                    last_finish[task.resource] = end
             assert elapsed >= unreserved - 1e-9, (case, policy)
             results[policy] = elapsed
         rows.append(dict(case=case["case"], depth=depth, microbatches=batches, **results))
