@@ -20,16 +20,17 @@ def validate_events(parents):
                 raise ValueError(f"Unknown dependency {dep}")
             children[dep].append(event)
     ready = deque(event for event, count in missing.items() if count == 0)
-    count = 0
+    order = []
     while ready:
-        count += 1
-        for child in children[ready.popleft()]:
+        event = ready.popleft()
+        order.append(event)
+        for child in children[event]:
             missing[child] -= 1
             if not missing[child]:
                 ready.append(child)
-    if count != len(parents):
+    if len(order) != len(parents):
         raise ValueError("Expected an acyclic dependency graph")
-    return children
+    return order
 
 
 def maximum_prefix(parents, weights):
@@ -84,23 +85,24 @@ def maximum_prefix(parents, weights):
 
 def peak_bound(parents, storage):
     """Maximum high-water for each device under the declared storage graph."""
-    children = validate_events(parents)
+    order = validate_events(parents)
     storage = list(storage)
+    # Each event's bitset contains its ancestors and itself. A single
+    # forward pass checks the release of all tracked storage intervals.
+    masks = {}
+    index = {event: 1 << position for position, event in enumerate(order)}
+    for event in order:
+        mask = index[event]
+        for parent in parents[event]:
+            mask |= masks[parent]
+        masks[event] = mask
 
-    # Check each release is guaranteed to follow its own allocation.
     for item in storage:
         if type(item.size) is not int or item.size < 0:
             raise ValueError("Expected nonnegative integer storage bytes")
-        if item.allocate not in children or item.release not in children or item.allocate == item.release:
+        if item.allocate not in index or item.release not in index or item.allocate == item.release:
             raise ValueError("Storage requires distinct known allocation and release events")
-        frontier = [item.allocate]
-        seen = {item.allocate}
-        while frontier and item.release not in seen:
-            for child in children[frontier.pop()]:
-                if child not in seen:
-                    seen.add(child)
-                    frontier.append(child)
-        if item.release not in seen:
+        if not masks[item.release] & index[item.allocate]:
             raise ValueError("Storage release is not causally after allocation")
 
     weights = {}

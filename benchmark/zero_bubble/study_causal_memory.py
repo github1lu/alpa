@@ -44,7 +44,7 @@ def small_oracles():
     return rows
 
 
-def pipeline_graph(depth, batches):
+def pipeline_graph(depth, batches, memory_query=peak_bound):
     costs = [(11+i%5, 4+i%7, 7+i%8) for i in range(depth)]
     f, b, w = costs[0]
     costs[0] = f, 0, b+w
@@ -99,8 +99,8 @@ def pipeline_graph(depth, batches):
         for device in {d for d, _ in changes[node]}:
             high_water[device] = max(high_water[device], current[device])
 
-    relaxed_peaks = peak_bound(parents, storage)
-    locked_peaks = peak_bound(locked, storage)
+    relaxed_peaks = memory_query(parents, storage)
+    locked_peaks = memory_query(locked, storage)
     naive = {d: sum(s.size for s in storage if s.device == d) for d in high_water}
     rows = []
     for device in high_water:
