@@ -16,6 +16,8 @@ script=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0
 repo=$(git -C "$(dirname "$script")" rev-parse --show-toplevel)
 env_dir=${ALPA_RUNPOD_ENV:-/workspace/alpa-env}
 export PATH="$env_dir/bin:$PATH"
+# Ray workers must import Alpa from the same checkout as the driver.
+export PYTHONPATH="$repo${PYTHONPATH:+:$PYTHONPATH}"
 nvidia_root=$("$env_dir/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/nvidia
 for lib in "$nvidia_root"/*/lib; do
     export LD_LIBRARY_PATH="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
@@ -29,11 +31,11 @@ export PYTHONUNBUFFERED=1
 
 if [[ "$mode" == repeat ]]; then
     placement=$(realpath "$3")
-    read -r microbatches microbatch_size <<< "$("$env_dir/bin/python" -c '
+    read -r model microbatches microbatch_size <<< "$("$env_dir/bin/python" -c '
 import json, sys
 with open(sys.argv[1]) as stream:
     placement = json.load(stream)
-print(placement["microbatches"], placement["microbatch_size"])
+print(placement.get("model", "350M"), placement["microbatches"], placement["microbatch_size"])
 ' "$placement")"
 fi
 
@@ -72,13 +74,17 @@ if [[ "$mode" == timing ]]; then
         --timeout 300 --output "$output"
 elif [[ "$mode" == baseline ]]; then
     unset ALPA_PROFILE_NVTX
-    python "$driver" --auto-layers 6 --microbatches 4 --warmup 5 --steps 20         --timeout 3600 "${@:3}" --output "$output"
+    python "$driver" --auto-layers "${ALPA_AUTO_LAYERS:-6}" --microbatches 4 \
+        --warmup 5 --steps 20 --timeout 3600 "${@:3}" --output "$output"
 elif [[ "$mode" == replay ]]; then
     unset ALPA_PROFILE_NVTX
     python "$driver" --microbatches 4 --timeout 3600 "${@:3}" --output "$output"
 elif [[ "$mode" == repeat ]]; then
     unset ALPA_PROFILE_NVTX
-    python "$driver" --child --schedule zero_bubble --placement "$placement"         --microbatches "$microbatches" --microbatch-size "$microbatch_size"         --warmup 5 --steps 40 --result "$output/time-zero_bubble-$microbatches.json"
+    python "$driver" --child --model "$model" --schedule zero_bubble \
+        --placement "$placement" --microbatches "$microbatches" \
+        --microbatch-size "$microbatch_size" --warmup 5 --steps 40 \
+        --result "$output/time-zero_bubble-$microbatches.json"
 else
     export ALPA_PROFILE_NVTX=1
     for count in 4 8 16; do

@@ -1,4 +1,4 @@
-"""Paired GPT-350M training benchmark for a four-GPU Alpa cluster."""
+"""Paired GPT training benchmark for a four-GPU Alpa cluster."""
 from contextlib import nullcontext
 from dataclasses import asdict
 import argparse
@@ -80,7 +80,7 @@ def make_workload(args, placement):
         parallel = UniformParallelArgs(
             True, False, 1, 4 // args.pipeline_stages, args.pipeline_stages, False)
     case = BenchmarkCase(args.microbatches * args.microbatch_size,
-                         gpt_specs["350M"], args.microbatches, mode, parallel)
+                         gpt_specs[args.model], args.microbatches, mode, parallel)
     method, remat, markers, stages = get_pipeshard_parallel_method(
         case, 4, pipeline_schedule=args.schedule)
     if mode == "search":
@@ -178,6 +178,8 @@ def run_child(args):
                 placement["microbatches"], placement["microbatch_size"]) != (
                     args.microbatches, args.microbatch_size):
             raise ValueError("Placement microbatch configuration differs")
+        if placement is not None and placement.get("model", "350M") != args.model:
+            raise ValueError("Placement GPT preset differs from the requested model")
         train, state, batch, key, case = make_workload(args, placement)
         started = time.monotonic()
         executable = train.get_executable(state, batch, key)
@@ -189,7 +191,7 @@ def run_child(args):
             from alpa.pipeline_parallel import stage_profiling
             from alpa.timer import timers
             placement = dict(
-                auto_layers=args.auto_layers, microbatches=args.microbatches,
+                model=args.model, auto_layers=args.auto_layers, microbatches=args.microbatches,
                 microbatch_size=args.microbatch_size, stage_option=stage_option,
                 profile_cache=stage_profiling.last_compute_cost_file_name,
                 dp_seconds=timers("stage-construction-dp").elapsed(),
@@ -209,7 +211,7 @@ def run_child(args):
                       for stage in executable.stages]
         if max(mesh_sizes) > 1 and all(value is None for value in objectives):
             raise RuntimeError("No ILP objective was recorded in stage plans")
-        result = dict(status="ok", hardware=hardware, schedule=args.schedule,
+        result = dict(status="ok", hardware=hardware, model=args.model, schedule=args.schedule,
                       pipeline_stages=len(mesh_sizes),
                       gpus_per_stage=(mesh_sizes[0] if len(set(mesh_sizes)) == 1 else None),
                       mesh_sizes=mesh_sizes, placement=placement,
@@ -256,7 +258,7 @@ def run_child(args):
                 raise RuntimeError("Missing or invalid synchronized GPU timings")
             median = statistics.median(times)
             mesh_times = executable.get_execution_time_costs(return_all_costs=True)
-            result.update(step_seconds=times,
+            result.update(warmup=args.warmup, steps=args.steps, step_seconds=times,
                           wall_step_seconds=wall_times,
                           compiled_stage_count=len(executable.stages),
                           mesh_step_seconds=[row[before:] for row in mesh_times],
@@ -282,6 +284,7 @@ def launch(args, schedule, microbatches, check_dir=None, reference=None,
     name = name_prefix + f"{'check' if check_dir else 'time'}-{schedule}-{microbatches}"
     target = output / f"{name}.json"
     command = [sys.executable, str(Path(__file__).resolve()), "--child",
+               "--model", args.model,
                "--schedule", schedule, "--microbatches", str(microbatches),
                "--microbatch-size", str(args.microbatch_size),
                "--pipeline-stages", str(args.pipeline_stages),
@@ -313,6 +316,7 @@ def launch(args, schedule, microbatches, check_dir=None, reference=None,
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", choices=("350M", "760M"), default="350M")
     parser.add_argument("--microbatches", default="4,8,16")
     parser.add_argument("--microbatch-size", type=int, default=1)
     parser.add_argument("--pipeline-stages", type=int, choices=(2, 4), default=2)
