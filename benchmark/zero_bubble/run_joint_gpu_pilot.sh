@@ -10,7 +10,7 @@ env_dir=${ALPA_RUNPOD_ENV:-/workspace/alpa-env}
 export PATH="$env_dir/bin:$PATH" PYTHONPATH="$repo${PYTHONPATH:+:$PYTHONPATH}"
 export CUDA_VISIBLE_DEVICES=0,1 NCCL_P2P_DISABLE=1 NCCL_IB_DISABLE=1
 export XLA_PYTHON_CLIENT_PREALLOCATE=false PYTHONUNBUFFERED=1
-nvidia=$($env_dir/bin/python -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/nvidia
+nvidia=$("$env_dir/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')/nvidia
 for lib in "$nvidia"/*/lib; do
     export LD_LIBRARY_PATH="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 done
@@ -22,7 +22,9 @@ git status --porcelain > "$output/git-status.txt"
 test ! -s "$output/git-status.txt"
 nvidia-smi -L > "$output/gpus.txt"
 nvidia-smi topo -m > "$output/topology.txt"
-test "$(grep -c 'NVIDIA A40' "$output/gpus.txt")" -eq 4
+allocated=$(grep -c '^GPU ' "$output/gpus.txt")
+test "$allocated" -eq 2 || test "$allocated" -eq 4
+test "$(grep -c 'NVIDIA A40' "$output/gpus.txt")" -eq "$allocated"
 if ray status >/dev/null 2>&1; then
     echo 'Ray is already running' >&2
     exit 1
