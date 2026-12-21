@@ -16,7 +16,7 @@ from test_joint_cpu_numerical import compile_case, interpret
 from test_joint_cpu_optimizer_state import momentum_step
 
 
-def logical_bytes(config, arguments):
+def logical_bytes(config, arguments, *, owners=None):
     """Replay singleton worker storage from static shapes and UUID metadata."""
     op = runtime_emitter.PipelineInstType
     stage_execs = dict(zip(config.executable_uuids, config.xla_stages))
@@ -35,6 +35,7 @@ def logical_bytes(config, arguments):
         events = [Event(0, str(worker), "allocate", str(key), size=size, category="input")
                   for key, size in sizes.items()]
         boundaries = [len(events) - 1]
+        boundary_buffers = [dict(sizes)] if owners is not None else None
         for tick, inst in enumerate(stream, 1):
             if inst.opcode == op.RUN:
                 if inst.task_uuid in stage_execs:
@@ -74,12 +75,18 @@ def logical_bytes(config, arguments):
             else:
                 raise AssertionError(f"Unhandled instruction {inst.opcode}")
             boundaries.append(len(events) - 1)
+            if boundary_buffers is not None:
+                boundary_buffers.append(dict(sizes))
 
         checked = replay(events, capture=True)
         snapshots = checked["snapshots"]
         steps[worker] = [snapshots[i] if i >= 0 else 0 for i in boundaries]
         peaks[worker] = checked["devices"][str(worker)]["peak_bytes"]
         assert peaks[worker] == max(steps[worker])
+        if boundary_buffers is not None:
+            first = steps[worker].index(peaks[worker])
+            owners[worker] = dict(checkpoint=first,
+                                  buffers={int(k): int(v) for k, v in boundary_buffers[first].items()})
     return steps, peaks
 
 
