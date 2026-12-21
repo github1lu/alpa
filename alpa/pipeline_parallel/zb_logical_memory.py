@@ -24,6 +24,9 @@ def singleton_logical_peaks(pipeline, schedule, batch_invars):
         raise UnsupportedGraph("Logical estimator requires two singleton meshes without concat or collectives")
     if len(batch_invars) != len(pipeline.global_invars):
         raise ValueError("Batch flags must align with graph inputs")
+    if (len(pipeline.donate_invars) != len(pipeline.stages) or
+            len(set(pipeline.global_outvars)) != len(pipeline.global_outvars)):
+        raise UnsupportedGraph("Repeated returned identities or misaligned stage donations")
     mesh_by_stage = {stage: next(iter(schedule.stage_placement(stage)))
                      for stage in range(len(pipeline.stages))}
     global_inputs = dict(zip(pipeline.global_invars, batch_invars))
