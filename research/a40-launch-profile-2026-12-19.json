@@ -1,0 +1,737 @@
+{
+  "pod": "flrort3ur2ul4z",
+  "exit_code": 1,
+  "trace_valid": false,
+  "revision": "74f051ce05c0d3f63a9ba6d826a91288d9377006",
+  "cases": {
+    "1f1b-16": {
+      "status": "ok",
+      "hardware": {
+        "gpus": [
+          "0, NVIDIA A40, 46068, 595.112.13, 0, 3",
+          "1, NVIDIA A40, 46068, 595.112.13, 0, 3",
+          "2, NVIDIA A40, 46068, 595.112.13, 0, 3",
+          "3, NVIDIA A40, 46068, 595.112.13, 0, 3"
+        ],
+        "python": "3.9.25 (main, Oct 31 2025, 23:00:23) \n[Clang 21.1.4 ]",
+        "alpa": "1.0.0.dev0",
+        "jax": "0.3.22",
+        "ray": "2.9.3",
+        "hostname": "454cfbc9e63c",
+        "git_revision": "74f051ce05c0d3f63a9ba6d826a91288d9377006",
+        "git_dirty": false,
+        "ray_resources": {
+          "GPU": 4,
+          "node:__internal_head__": 1,
+          "memory": 128567512474,
+          "accelerator_type:A40": 1,
+          "object_store_memory": 59386076774,
+          "node:172.20.0.2": 1,
+          "CPU": 16
+        }
+      },
+      "schedule": "1f1b",
+      "microbatches": 16,
+      "microbatch_size": 1,
+      "sequence_length": 1024,
+      "compilation_seconds": 53.57142631197348,
+      "ilp_objectives": [
+        10276894.489999993,
+        10277691.519999992,
+        10277691.519999992,
+        10276894.489999993,
+        10276894.489999993,
+        10277691.519999992
+      ],
+      "schedule_slot_bubble_fraction": 0.05882352941176472,
+      "step_seconds": [
+        0.7369070053100586,
+        0.7253375053405762,
+        0.7322454452514648
+      ],
+      "wall_step_seconds": [
+        0.7714445909950882,
+        0.7728165480075404,
+        0.7791825870517641
+      ],
+      "compiled_stage_count": 6,
+      "mesh_step_seconds": [
+        [
+          0.7369070053100586,
+          0.7253375053405762,
+          0.7322454452514648
+        ],
+        [
+          0.7200937271118164,
+          0.7060885429382324,
+          0.7136757373809814
+        ]
+      ],
+      "median_step_seconds": 0.7322454452514648,
+      "tokens_per_second": 22375.011147216454,
+      "peak_gpu_bytes": 4010144512,
+      "peak_bytes_per_stage": [
+        4010144512,
+        2973303296
+      ],
+      "gpu_utilization_mean_percent": null,
+      "gpu_utilization_samples": 0
+    },
+    "1f1b-4": {
+      "status": "ok",
+      "hardware": {
+        "gpus": [
+          "0, NVIDIA A40, 46068, 595.112.13, 0, 3",
+          "1, NVIDIA A40, 46068, 595.112.13, 0, 3",
+          "2, NVIDIA A40, 46068, 595.112.13, 0, 3",
+          "3, NVIDIA A40, 46068, 595.112.13, 0, 3"
+        ],
+        "python": "3.9.25 (main, Oct 31 2025, 23:00:23) \n[Clang 21.1.4 ]",
+        "alpa": "1.0.0.dev0",
+        "jax": "0.3.22",
+        "ray": "2.9.3",
+        "hostname": "454cfbc9e63c",
+        "git_revision": "74f051ce05c0d3f63a9ba6d826a91288d9377006",
+        "git_dirty": false,
+        "ray_resources": {
+          "CPU": 16,
+          "memory": 128567512474,
+          "GPU": 4,
+          "accelerator_type:A40": 1,
+          "node:__internal_head__": 1,
+          "object_store_memory": 59386076774,
+          "node:172.20.0.2": 1
+        }
+      },
+      "schedule": "1f1b",
+      "microbatches": 4,
+      "microbatch_size": 1,
+      "sequence_length": 1024,
+      "compilation_seconds": 52.289595875074156,
+      "ilp_objectives": [
+        10276894.489999993,
+        10277691.519999992,
+        10277691.519999992,
+        10276894.489999993,
+        10276894.489999993,
+        10277691.519999992
+      ],
+      "schedule_slot_bubble_fraction": 0.19999999999999996,
+      "step_seconds": [
+        0.2015976905822754,
+        0.1997203826904297,
+        0.20942473411560059
+      ],
+      "wall_step_seconds": [
+        0.22671317495405674,
+        0.22458907903637737,
+        0.2531276900554076
+      ],
+      "compiled_stage_count": 6,
+      "mesh_step_seconds": [
+        [
+          0.2015976905822754,
+          0.1997203826904297,
+          0.20942473411560059
+        ],
+        [
+          0.18192148208618164,
+          0.18095183372497559,
+          0.18930959701538086
+        ]
+      ],
+      "median_step_seconds": 0.2015976905822754,
+      "tokens_per_second": 20317.693065677027,
+      "peak_gpu_bytes": 3923186432,
+      "peak_bytes_per_stage": [
+        3923186432,
+        2972441856
+      ],
+      "gpu_utilization_mean_percent": null,
+      "gpu_utilization_samples": 0
+    },
+    "1f1b-8": {
+      "status": "ok",
+      "hardware": {
+        "gpus": [
+          "0, NVIDIA A40, 46068, 595.112.13, 0, 3",
+          "1, NVIDIA A40, 46068, 595.112.13, 0, 3",
+          "2, NVIDIA A40, 46068, 595.112.13, 0, 3",
+          "3, NVIDIA A40, 46068, 595.112.13, 0, 3"
+        ],
+        "python": "3.9.25 (main, Oct 31 2025, 23:00:23) \n[Clang 21.1.4 ]",
+        "alpa": "1.0.0.dev0",
+        "jax": "0.3.22",
+        "ray": "2.9.3",
+        "hostname": "454cfbc9e63c",
+        "git_revision": "74f051ce05c0d3f63a9ba6d826a91288d9377006",
+        "git_dirty": false,
+        "ray_resources": {
+          "node:__internal_head__": 1,
+          "GPU": 4,
+          "node:172.20.0.2": 1,
+          "object_store_memory": 59386076774,
+          "memory": 128567512474,
+          "accelerator_type:A40": 1,
+          "CPU": 16
+        }
+      },
+      "schedule": "1f1b",
+      "microbatches": 8,
+      "microbatch_size": 1,
+      "sequence_length": 1024,
+      "compilation_seconds": 52.3889070720179,
+      "ilp_objectives": [
+        10276894.489999993,
+        10277691.519999992,
+        10277691.519999992,
+        10276894.489999993,
+        10276894.489999993,
+        10277691.519999992
+      ],
+      "schedule_slot_bubble_fraction": 0.11111111111111116,
+      "step_seconds": [
+        0.38637661933898926,
+        0.3817763328552246,
+        0.37983131408691406
+      ],
+      "wall_step_seconds": [
+        0.41471633093897253,
+        0.41636433405801654,
+        0.4104267880320549
+      ],
+      "compiled_stage_count": 6,
+      "mesh_step_seconds": [
+        [
+          0.38637661933898926,
+          0.3817763328552246,
+          0.37983131408691406
+        ],
+        [
+          0.3712313175201416,
+          0.3625502586364746,
+          0.3684561252593994
+        ]
+      ],
+      "median_step_seconds": 0.3817763328552246,
+      "tokens_per_second": 21457.58994208405,
+      "peak_gpu_bytes": 3943419648,
+      "peak_bytes_per_stage": [
+        3943419648,
+        2973303296
+      ],
+      "gpu_utilization_mean_percent": null,
+      "gpu_utilization_samples": 0
+    },
+    "zero_bubble-16": {
+      "status": "ok",
+      "hardware": {
+        "gpus": [
+          "0, NVIDIA A40, 46068, 595.112.13, 0, 3",
+          "1, NVIDIA A40, 46068, 595.112.13, 0, 3",
+          "2, NVIDIA A40, 46068, 595.112.13, 0, 3",
+          "3, NVIDIA A40, 46068, 595.112.13, 0, 3"
+        ],
+        "python": "3.9.25 (main, Oct 31 2025, 23:00:23) \n[Clang 21.1.4 ]",
+        "alpa": "1.0.0.dev0",
+        "jax": "0.3.22",
+        "ray": "2.9.3",
+        "hostname": "454cfbc9e63c",
+        "git_revision": "74f051ce05c0d3f63a9ba6d826a91288d9377006",
+        "git_dirty": false,
+        "ray_resources": {
+          "GPU": 4,
+          "CPU": 16,
+          "node:__internal_head__": 1,
+          "object_store_memory": 59386076774,
+          "node:172.20.0.2": 1,
+          "memory": 128567512474,
+          "accelerator_type:A40": 1
+        }
+      },
+      "schedule": "zero_bubble",
+      "microbatches": 16,
+      "microbatch_size": 1,
+      "sequence_length": 1024,
+      "compilation_seconds": 53.33509186003357,
+      "ilp_objectives": [
+        10276894.489999993,
+        10277691.519999992,
+        10277691.519999992,
+        10277691.519999992,
+        10276894.489999993,
+        10276894.489999993,
+        10277691.519999992
+      ],
+      "schedule_slot_bubble_fraction": 0.18367346938775508,
+      "step_seconds": [
+        0.857912540435791,
+        0.859807014465332,
+        0.8783955574035645
+      ],
+      "wall_step_seconds": [
+        0.8939375000772998,
+        0.9025555390398949,
+        0.9399635599693283
+      ],
+      "compiled_stage_count": 7,
+      "mesh_step_seconds": [
+        [
+          0.857912540435791,
+          0.859807014465332,
+          0.8771193027496338
+        ],
+        [
+          0.8533892631530762,
+          0.8506605625152588,
+          0.8783955574035645
+        ]
+      ],
+      "median_step_seconds": 0.859807014465332,
+      "tokens_per_second": 19055.43886518341,
+      "peak_gpu_bytes": 4012241664,
+      "peak_bytes_per_stage": [
+        4012241664,
+        3936708608
+      ],
+      "gpu_utilization_mean_percent": null,
+      "gpu_utilization_samples": 0
+    },
+    "zero_bubble-4": {
+      "status": "ok",
+      "hardware": {
+        "gpus": [
+          "0, NVIDIA A40, 46068, 595.112.13, 0, 3",
+          "1, NVIDIA A40, 46068, 595.112.13, 0, 3",
+          "2, NVIDIA A40, 46068, 595.112.13, 0, 3",
+          "3, NVIDIA A40, 46068, 595.112.13, 0, 3"
+        ],
+        "python": "3.9.25 (main, Oct 31 2025, 23:00:23) \n[Clang 21.1.4 ]",
+        "alpa": "1.0.0.dev0",
+        "jax": "0.3.22",
+        "ray": "2.9.3",
+        "hostname": "454cfbc9e63c",
+        "git_revision": "74f051ce05c0d3f63a9ba6d826a91288d9377006",
+        "git_dirty": false,
+        "ray_resources": {
+          "GPU": 4,
+          "memory": 128567512474,
+          "accelerator_type:A40": 1,
+          "node:__internal_head__": 1,
+          "CPU": 16,
+          "object_store_memory": 59386076774,
+          "node:172.20.0.2": 1
+        }
+      },
+      "schedule": "zero_bubble",
+      "microbatches": 4,
+      "microbatch_size": 1,
+      "sequence_length": 1024,
+      "compilation_seconds": 51.237264801049605,
+      "ilp_objectives": [
+        10276894.489999993,
+        10277691.519999992,
+        10277691.519999992,
+        10277691.519999992,
+        10276894.489999993,
+        10276894.489999993,
+        10277691.519999992
+      ],
+      "schedule_slot_bubble_fraction": 0.23076923076923073,
+      "step_seconds": [
+        0.22182083129882812,
+        0.22225284576416016,
+        0.222700834274292
+      ],
+      "wall_step_seconds": [
+        0.2474817510228604,
+        0.30179552698973566,
+        0.24964345199987292
+      ],
+      "compiled_stage_count": 7,
+      "mesh_step_seconds": [
+        [
+          0.22182083129882812,
+          0.22225284576416016,
+          0.222700834274292
+        ],
+        [
+          0.21684598922729492,
+          0.2124323844909668,
+          0.21692156791687012
+        ]
+      ],
+      "median_step_seconds": 0.22225284576416016,
+      "tokens_per_second": 18429.46031092174,
+      "peak_gpu_bytes": 3925283584,
+      "peak_bytes_per_stage": [
+        3925283584,
+        3898202112
+      ],
+      "gpu_utilization_mean_percent": null,
+      "gpu_utilization_samples": 0
+    },
+    "zero_bubble-8": {
+      "status": "ok",
+      "hardware": {
+        "gpus": [
+          "0, NVIDIA A40, 46068, 595.112.13, 0, 3",
+          "1, NVIDIA A40, 46068, 595.112.13, 0, 3",
+          "2, NVIDIA A40, 46068, 595.112.13, 0, 3",
+          "3, NVIDIA A40, 46068, 595.112.13, 0, 3"
+        ],
+        "python": "3.9.25 (main, Oct 31 2025, 23:00:23) \n[Clang 21.1.4 ]",
+        "alpa": "1.0.0.dev0",
+        "jax": "0.3.22",
+        "ray": "2.9.3",
+        "hostname": "454cfbc9e63c",
+        "git_revision": "74f051ce05c0d3f63a9ba6d826a91288d9377006",
+        "git_dirty": false,
+        "ray_resources": {
+          "CPU": 16,
+          "accelerator_type:A40": 1,
+          "memory": 128567512474,
+          "object_store_memory": 59386076774,
+          "node:172.20.0.2": 1,
+          "node:__internal_head__": 1,
+          "GPU": 4
+        }
+      },
+      "schedule": "zero_bubble",
+      "microbatches": 8,
+      "microbatch_size": 1,
+      "sequence_length": 1024,
+      "compilation_seconds": 52.93532843794674,
+      "ilp_objectives": [
+        10276894.489999993,
+        10277691.519999992,
+        10277691.519999992,
+        10277691.519999992,
+        10276894.489999993,
+        10276894.489999993,
+        10277691.519999992
+      ],
+      "schedule_slot_bubble_fraction": 0.19999999999999996,
+      "step_seconds": [
+        0.43886756896972656,
+        0.4539508819580078,
+        0.44282078742980957
+      ],
+      "wall_step_seconds": [
+        0.47335476393345743,
+        0.5114017149899155,
+        0.4867827349808067
+      ],
+      "compiled_stage_count": 7,
+      "mesh_step_seconds": [
+        [
+          0.43886756896972656,
+          0.4539508819580078,
+          0.44282078742980957
+        ],
+        [
+          0.4357929229736328,
+          0.4520263671875,
+          0.43686962127685547
+        ]
+      ],
+      "median_step_seconds": 0.44282078742980957,
+      "tokens_per_second": 18499.583200570713,
+      "peak_gpu_bytes": 3945516800,
+      "peak_bytes_per_stage": [
+        3945516800,
+        3910121472
+      ],
+      "gpu_utilization_mean_percent": null,
+      "gpu_utilization_samples": 0
+    }
+  },
+  "windows": [
+    {
+      "label": "alpa-step:1f1b:4:0",
+      "duration_ms": 226.015469,
+      "kernels": 0,
+      "contexts": 0
+    },
+    {
+      "label": "alpa-step:1f1b:4:1",
+      "duration_ms": 224.447393,
+      "kernels": 0,
+      "contexts": 0
+    },
+    {
+      "label": "alpa-step:1f1b:4:2",
+      "duration_ms": 252.884547,
+      "kernels": 0,
+      "contexts": 0
+    },
+    {
+      "label": "alpa-step:zero_bubble:4:0",
+      "duration_ms": 246.699232,
+      "kernels": 0,
+      "contexts": 0
+    },
+    {
+      "label": "alpa-step:zero_bubble:4:1",
+      "duration_ms": 301.681871,
+      "kernels": 0,
+      "contexts": 0
+    },
+    {
+      "label": "alpa-step:zero_bubble:4:2",
+      "duration_ms": 249.431748,
+      "kernels": 0,
+      "contexts": 0
+    },
+    {
+      "label": "alpa-step:1f1b:8:0",
+      "duration_ms": 414.135855,
+      "kernels": 0,
+      "contexts": 0
+    },
+    {
+      "label": "alpa-step:1f1b:8:1",
+      "duration_ms": 416.202318,
+      "kernels": 0,
+      "contexts": 0
+    },
+    {
+      "label": "alpa-step:1f1b:8:2",
+      "duration_ms": 410.236513,
+      "kernels": 0,
+      "contexts": 0
+    },
+    {
+      "label": "alpa-step:zero_bubble:8:0",
+      "duration_ms": 472.614474,
+      "kernels": 0,
+      "contexts": 0
+    },
+    {
+      "label": "alpa-step:zero_bubble:8:1",
+      "duration_ms": 511.162338,
+      "kernels": 0,
+      "contexts": 0
+    },
+    {
+      "label": "alpa-step:zero_bubble:8:2",
+      "duration_ms": 486.413472,
+      "kernels": 0,
+      "contexts": 0
+    },
+    {
+      "label": "alpa-step:1f1b:16:0",
+      "duration_ms": 770.653113,
+      "kernels": 20473,
+      "contexts": 2
+    },
+    {
+      "label": "alpa-step:1f1b:16:1",
+      "duration_ms": 772.575269,
+      "kernels": 20473,
+      "contexts": 2
+    },
+    {
+      "label": "alpa-step:1f1b:16:2",
+      "duration_ms": 778.936167,
+      "kernels": 14912,
+      "contexts": 2
+    },
+    {
+      "label": "alpa-step:zero_bubble:16:0",
+      "duration_ms": 893.088361,
+      "kernels": 20681,
+      "contexts": 2
+    },
+    {
+      "label": "alpa-step:zero_bubble:16:1",
+      "duration_ms": 902.32941,
+      "kernels": 20681,
+      "contexts": 2
+    },
+    {
+      "label": "alpa-step:zero_bubble:16:2",
+      "duration_ms": 939.544184,
+      "kernels": 13126,
+      "contexts": 2
+    }
+  ],
+  "topology": "\t\u001b[4mGPU0\tGPU1\tGPU2\tGPU3\tNIC0\tCPU Affinity\tNUMA Affinity\tGPU NUMA ID\u001b[0m\nGPU0\t X \tNODE\tNODE\tNODE\tNODE\t24-47,72-95\t1\t\tN/A\nGPU1\tNODE\t X \tPXB\tPXB\tNODE\t24-47,72-95\t1\t\tN/A\nGPU2\tNODE\tPXB\t X \tPXB\tNODE\t24-47,72-95\t1\t\tN/A\nGPU3\tNODE\tPXB\tPXB\t X \tNODE\t24-47,72-95\t1\t\tN/A\nNIC0\tNODE\tNODE\tNODE\tNODE\t X \t\t\t\t\n\nLegend:\n\n  X    = Self\n  SYS  = Connection traversing PCIe as well as the SMP interconnect between NUMA nodes (e.g., QPI/UPI)\n  NODE = Connection traversing PCIe as well as the interconnect between PCIe Host Bridges within a NUMA node\n  PHB  = Connection traversing PCIe as well as a PCIe Host Bridge (typically the CPU)\n  PXB  = Connection traversing multiple PCIe bridges (without traversing the PCIe Host Bridge)\n  PIX  = Connection traversing at most a single PCIe bridge\n  NV#  = Connection traversing a bonded set of # NVLinks\n\nNIC Legend:\n\n  NIC0: rocep177s0f0\n\n",
+  "diagnostics": [
+    [
+      1,
+      "Buffers holding CUDA trace data will be flushed on CudaProfilerStop() call. See --flush-on-cudaprofilerstop to control this behavior.",
+      18
+    ],
+    [
+      1,
+      "CUDA hardware tracing is not supported on this system. A legacy (software instrumented) trace was collected instead.",
+      6
+    ],
+    [
+      1,
+      "CUDA injection initialized successfully.",
+      18
+    ],
+    [
+      1,
+      "Common injection library initialized successfully.",
+      607
+    ],
+    [
+      1,
+      "Enabling trace for device graph launch",
+      18
+    ],
+    [
+      1,
+      "Loaded CUPTI library: /opt/nvidia/nsight-compute/2026.1.0/host/target-linux-x64/libcupti.so.13.2",
+      18
+    ],
+    [
+      1,
+      "NVTX injection initialized successfully.",
+      18
+    ],
+    [
+      1,
+      "Number of CUDA events collected: \t289747.",
+      1
+    ],
+    [
+      1,
+      "Number of CUDA events collected: \t289935.",
+      1
+    ],
+    [
+      1,
+      "Number of CUDA events collected: \t290061.",
+      1
+    ],
+    [
+      1,
+      "Number of CUDA events collected: \t290077.",
+      1
+    ],
+    [
+      1,
+      "Number of CUDA events collected: \t33.",
+      4
+    ],
+    [
+      1,
+      "Number of CUDA events collected: \t536.",
+      6
+    ],
+    [
+      1,
+      "Number of CUDA events collected: \t95631.",
+      1
+    ],
+    [
+      1,
+      "Number of CUDA events collected: \t95722.",
+      1
+    ],
+    [
+      1,
+      "Number of CUDA events collected: \t95776.",
+      2
+    ],
+    [
+      1,
+      "Number of CUPTI events produced: \t788, CUPTI buffers: 50.",
+      1
+    ],
+    [
+      1,
+      "Number of CUPTI events produced: \t789, CUPTI buffers: 50.",
+      1
+    ],
+    [
+      1,
+      "Number of CUPTI events produced: \t790, CUPTI buffers: 50.",
+      1
+    ],
+    [
+      1,
+      "Number of CUPTI events produced: \t791, CUPTI buffers: 50.",
+      3
+    ],
+    [
+      1,
+      "Number of NVTX events collected: \t10572.",
+      2
+    ],
+    [
+      1,
+      "Number of NVTX events collected: \t19980.",
+      2
+    ],
+    [
+      1,
+      "Number of NVTX events collected: \t21132.",
+      2
+    ],
+    [
+      1,
+      "Number of NVTX events collected: \t3.",
+      6
+    ],
+    [
+      1,
+      "Number of NVTX events collected: \t39948.",
+      2
+    ],
+    [
+      1,
+      "Number of NVTX events collected: \t42252.",
+      2
+    ],
+    [
+      1,
+      "Number of NVTX events collected: \t9996.",
+      2
+    ],
+    [
+      1,
+      "Process was launched by the profiler, see /tmp/nvidia/nsight_systems/quadd_session_10447/streams/pid_458_stdout.log and stderr.log for program output",
+      1
+    ],
+    [
+      1,
+      "Profiling has started.",
+      1
+    ],
+    [
+      1,
+      "Profiling has stopped.",
+      1
+    ],
+    [
+      2,
+      "CUDA profiling might have not been started correctly.",
+      589
+    ],
+    [
+      2,
+      "No CUDA events collected. Does the process use CUDA?",
+      589
+    ],
+    [
+      2,
+      "No NVTX events collected. Does the process use NVTX?",
+      589
+    ],
+    [
+      2,
+      "Not all CUDA events might have been collected.",
+      12
+    ],
+    [
+      2,
+      "Not all NVTX events might have been collected.",
+      50
+    ]
+  ]
+}
