@@ -1,6 +1,5 @@
 """Trace real Alpa compiler graphs on CPU with the device boundary stubbed."""
 from dataclasses import replace
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -9,11 +8,12 @@ import jax.numpy as jnp
 
 from alpa import (AutoShardingOption, JointZeroBubbleCandidate,
                   JointZeroBubbleStageOption, ManualLayerOption,
-                  ManualStageOption, VirtualPhysicalMesh, mark_pipeline_boundary,
+                  ManualStageOption, mark_pipeline_boundary,
                   plan_to_method, value_and_grad)
+from alpa.device_mesh import VirtualPhysicalMesh
 from alpa.parallel_plan import ClusterInfo, ParallelPlan, PipelinePlan
 from alpa.pipeline_parallel import compile_executable as compiler
-from alpa.pipeline_parallel.zero_bubble import UnsplittableStage
+from alpa.pipeline_parallel.zero_bubble import UnsplittableStage, schedule_tasks
 from alpa.util import GradFuncTransformContext, trace_jaxpr_with_micro_batch
 
 
@@ -84,19 +84,25 @@ class JointCpuCompileTest(unittest.TestCase):
                                                    fail_after_a, 2)
         self.assertEqual(signature(survivor), signature(before_b))
 
-        def virtual_launch(sliced):
-            mesh.launched_physical_mesh_group = tuple(sliced)
+        def compile_with_emitter(stage_option):
+            isolated_mesh = VirtualPhysicalMesh([0], [{"NodeManagerAddress": "127.0.0.1"}], 2)
 
-        with patch.object(compiler, "shard_each_stage",
-                          side_effect=lambda stages, *_: (stages, 0)) as shard, \
-             patch.object(mesh, "get_physical_mesh_group", side_effect=virtual_launch), \
-             patch.object(compiler, "PipelineInstEmitter") as emitter:
-            compiler.compile_pipeshard_executable_internal(
-                micro, full, size, donate, batch, mesh, 2, "zero_bubble", options,
-                JointZeroBubbleStageOption((b, a)), "joint_cpu", None, None, None, None)
-        shard.assert_called_once()
-        emitter.return_value.compile.assert_called_once()
-        emitted = emitter.call_args.kwargs
+            def virtual_launch(sliced):
+                isolated_mesh.launched_physical_mesh_group = tuple(sliced)
+
+            with patch.object(compiler, "shard_each_stage",
+                              side_effect=lambda stages, *_: (stages, 0)) as shard, \
+                 patch.object(isolated_mesh, "get_physical_mesh_group",
+                              side_effect=virtual_launch), \
+                 patch.object(compiler, "PipelineInstEmitter") as emitter:
+                compiler.compile_pipeshard_executable_internal(
+                    micro, full, size, donate, batch, isolated_mesh, 2, "zero_bubble", options,
+                    stage_option, "joint_cpu", None, None, None, None)
+            shard.assert_called_once()
+            emitter.return_value.compile.assert_called_once()
+            return emitter.call_args.kwargs
+
+        emitted = compile_with_emitter(JointZeroBubbleStageOption((b, a)))
         schedule = emitted["schedule"]
         placement = emitted["manual_stage_option"]
         parallel_plan = ParallelPlan(ClusterInfo(1, 2), 2, options,
@@ -106,6 +112,10 @@ class JointCpuCompileTest(unittest.TestCase):
         self.assertEqual(placement.submesh_autosharding_option_dicts, [{}, {}])
         self.assertEqual([task[1] for row in schedule.schedules
                           if (task := row[1]) is not None][:3], [1, 2, 3])
+        greedy = compile_with_emitter(basic)["schedule"]
+        self.assertIsNone(greedy.joint_order)
+        self.assertEqual(greedy.schedules, schedule_tasks(
+            greedy.num_mesh, greedy.num_batch, greedy.dependency, greedy.apply_grad_placement))
 
 
 if __name__ == "__main__":
