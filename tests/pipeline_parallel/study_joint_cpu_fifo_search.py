@@ -1,33 +1,20 @@
 """Matched-score CPU study of FIFO-preserving adjacent swaps."""
 import argparse
 from dataclasses import replace
-from itertools import chain
 import json
 from math import inf
 from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
-from unittest.mock import patch
 
 from alpa.pipeline_parallel import zb_joint
+from alpa.pipeline_parallel.zb_joint import backward_first, expanded_moves
 from study_joint_cpu_cap_critical import graph, raw_data, scores
 from study_joint_cpu_cap_switch_replay import CAPS, emit, fits
 from study_joint_cpu_exact_orders import make_fixture
 
 
 W_MOVES = zb_joint.w_moves
-
-
-def adjacent_non_w(order):
-    for mesh, tasks in enumerate(order):
-        for index, (left, right) in enumerate(zip(tasks, tasks[1:])):
-            if left[1] != right[1] and "W" not in (left[1], right[1]):
-                swapped = tasks[:index] + (right, left) + tasks[index + 2:]
-                yield order[:mesh] + (swapped,) + order[mesh + 1:]
-
-
-def expanded_moves(order):
-    return chain(adjacent_non_w(order), W_MOVES(order))
 
 
 def exact_table(path):
@@ -42,67 +29,44 @@ def exact_table(path):
     return result
 
 
-def backward_first(problem):
-    """Construct one FIFO schedule by draining a batch at a time."""
-    phase_priority = {"W": 0, "BW": 0, "B": 1, "F": 2}
-    remaining = {task for task in problem.parents if task[1] != "U"}
-    done = set()
-    credit = [0] * problem.depth
-    queues = [[] for _ in credit]
-    while remaining:
-        ready = [task for task in remaining if problem.parents[task].keys() <= done and
-                 (task[1] != "F" or credit[task[0]] == 0)]
-        if not ready:
-            raise ValueError("Graph cannot run with one forward credit per mesh")
-        mesh, phase, batch = min(ready, key=lambda task: (phase_priority[task[1]],
-                                                        task[2], task[0], task[1]))
-        task = mesh, phase, batch
-        credit[mesh] += {"F": 1, "B": 0, "W": -1, "BW": -1}[phase]
-        queues[mesh].append(task)
-        done.add(task)
-        remaining.remove(task)
-    return tuple(tuple(queue) for queue in queues)
-
-
 def compare(graphs, tables, moves, cap, oracle, *, quota=0, over_cap_key=None,
             reserve=False, additional_orders=None):
     problems = {name: replace(g, memory=zb_joint.logical_memory_admission(
         cap, tables[name], g.depth)) for name, g in graphs.items()}
     adjacency = dict.fromkeys(graphs, ())
-    with patch.object(zb_joint, "w_moves", moves):
-        for budget in (16, 32, 64):
-            start = perf_counter_ns()
-            result = zb_joint.search(problems, adjacency, tuple(sorted(graphs)),
-                                     budget=budget, change_placement=False,
-                                     placement_quota=quota, over_cap_key=over_cap_key,
-                                     reserve_missing_until=budget * 3 // 4 if reserve else 0,
-                                     additional_orders=additional_orders)
-            elapsed = perf_counter_ns() - start
-            assert len(result.scores) <= budget
-            assert all(tables[s.placement][s.order] == s.peaks for s in result.scores)
-            fits_by_cut = {name: [] for name in graphs}
-            scored_by_cut = dict.fromkeys(graphs, 0)
-            first_fit = dict.fromkeys(graphs)
-            for number, score in enumerate(result.scores, 1):
-                name = score.placement
-                scored_by_cut[name] += 1
-                if score.memory_status == "modeled_fit":
-                    fits_by_cut[name].append(score.execution.time)
-                    if first_fit[name] is None:
-                        first_fit[name] = dict(global_index=number, cut_index=scored_by_cut[name])
-            winner = result.winner
-            outcome = None
-            if winner:
-                regret = winner.execution.time - oracle[0]
-                assert regret >= 0 and fits(winner.peaks, cap)
-                assert cap[0] != 5015 or winner.placement != "B"
-                outcome = dict(cut=winner.placement, time=winner.execution.time, peak=winner.peaks,
-                               regret=regret, order=winner.order)
-            yield dict(budget=budget, outcome=outcome, scored=len(result.scores),
-                       invalid=result.invalid, termination=result.termination, elapsed_ns=elapsed,
-                       fits={n: len(v) for n, v in fits_by_cut.items()},
-                       first_fit=first_fit, scored_by_cut=scored_by_cut,
-                       best_by_cut={n: min(v) if v else None for n, v in fits_by_cut.items()})
+    for budget in (16, 32, 64):
+        start = perf_counter_ns()
+        result = zb_joint.search(problems, adjacency, tuple(sorted(graphs)),
+                                 budget=budget, change_placement=False,
+                                 placement_quota=quota, over_cap_key=over_cap_key,
+                                 reserve_missing_until=budget * 3 // 4 if reserve else 0,
+                                 additional_orders=additional_orders, order_moves=moves)
+        elapsed = perf_counter_ns() - start
+        assert len(result.scores) <= budget
+        assert all(tables[s.placement][s.order] == s.peaks for s in result.scores)
+        fits_by_cut = {name: [] for name in graphs}
+        scored_by_cut = dict.fromkeys(graphs, 0)
+        first_fit = dict.fromkeys(graphs)
+        for number, score in enumerate(result.scores, 1):
+            name = score.placement
+            scored_by_cut[name] += 1
+            if score.memory_status == "modeled_fit":
+                fits_by_cut[name].append(score.execution.time)
+                if first_fit[name] is None:
+                    first_fit[name] = dict(global_index=number, cut_index=scored_by_cut[name])
+        winner = result.winner
+        outcome = None
+        if winner:
+            regret = winner.execution.time - oracle[0]
+            assert regret >= 0 and fits(winner.peaks, cap)
+            assert cap[0] != 5015 or winner.placement != "B"
+            outcome = dict(cut=winner.placement, time=winner.execution.time, peak=winner.peaks,
+                           regret=regret, order=winner.order)
+        yield dict(budget=budget, outcome=outcome, scored=len(result.scores),
+                   invalid=result.invalid, termination=result.termination, elapsed_ns=elapsed,
+                   fits={n: len(v) for n, v in fits_by_cut.items()},
+                   first_fit=first_fit, scored_by_cut=scored_by_cut,
+                   best_by_cut={n: min(v) if v else None for n, v in fits_by_cut.items()})
 
 
 def policies(archived, pools, cap, queue_ablation):

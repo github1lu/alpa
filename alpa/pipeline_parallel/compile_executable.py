@@ -371,6 +371,8 @@ def _estimated_memory_admission(pipeline, caps, batches, batch_invars):
 def _select_joint_pipeline(option, prepare, num_microbatch, batch_invars=None):
     candidates = tuple(option.candidates)
     estimate = option.estimate_singleton_memory
+    if option.seed_low_memory_orders and option.logical_memory_caps is None:
+        raise ValueError("Low-memory order seeds require logical memory caps")
     if estimate and (option.logical_memory_caps is None or batch_invars is None):
         raise ValueError("Singleton memory estimates require logical caps and batch input flags")
     if estimate and any(c.logical_memory_peaks is not None for c in candidates):
@@ -424,7 +426,9 @@ def _select_joint_pipeline(option, prepare, num_microbatch, batch_invars=None):
         raise NoFeasiblePair("No joint candidate passed the legacy placement screen",
                              termination="legacy_screen")
     try:
-        winner = select_compiler_pair(problems, option.evaluation_budget)
+        winner = select_compiler_pair(
+            problems, option.evaluation_budget,
+            low_memory_caps=option.logical_memory_caps if option.seed_low_memory_orders else None)
     except UnsupportedGraph as exc:
         raise UnsupportedGraph("; ".join(unsupported)) from exc
     pipeline = prepared[winner.placement]

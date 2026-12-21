@@ -96,6 +96,8 @@ class JointZeroBubbleStageOption:
     logical_memory_caps: Optional[Sequence[int]] = None
     # Use prepared singleton graph accounting instead of supplied peak tables.
     estimate_singleton_memory: bool = False
+    # Add a backward-first seed and prioritize neighbors nearer the logical cap.
+    seed_low_memory_orders: bool = False
 
 
 @dataclass

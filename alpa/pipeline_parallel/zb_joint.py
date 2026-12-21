@@ -1,6 +1,7 @@
 """Dependency-only placement and task-order search for experimental ZeroBubble."""
 from dataclasses import dataclass
 import heapq
+from itertools import chain
 import math
 
 
@@ -273,13 +274,48 @@ def w_moves(order):
                         yield order[:i] + (candidate,) + order[i + 1:]
 
 
+def adjacent_non_w(order):
+    for mesh, tasks in enumerate(order):
+        for index, (left, right) in enumerate(zip(tasks, tasks[1:])):
+            if left[1] != right[1] and "W" not in (left[1], right[1]):
+                swapped = tasks[:index] + (right, left) + tasks[index + 2:]
+                yield order[:mesh] + (swapped,) + order[mesh + 1:]
+
+
+def expanded_moves(order):
+    return chain(adjacent_non_w(order), w_moves(order))
+
+
+def backward_first(problem):
+    """Construct one FIFO schedule by draining a batch at a time."""
+    phase_priority = {"W": 0, "BW": 0, "B": 1, "F": 2}
+    remaining = {task for task in problem.parents if task[1] != "U"}
+    done = set()
+    credit = [0] * problem.depth
+    queues = [[] for _ in credit]
+    while remaining:
+        ready = [task for task in remaining if problem.parents[task].keys() <= done and
+                 (task[1] != "F" or credit[task[0]] == 0)]
+        if not ready:
+            return None
+        mesh, phase, batch = min(ready, key=lambda task: (phase_priority[task[1]],
+                                                        task[2], task[0], task[1]))
+        task = mesh, phase, batch
+        credit[mesh] += {"F": 1, "B": 0, "W": -1, "BW": -1}[phase]
+        queues[mesh].append(task)
+        done.add(task)
+        remaining.remove(task)
+    return tuple(tuple(queue) for queue in queues)
+
+
 def search(problems, adjacency, seeds, *, budget=64, change_placement=True,
            change_order=True, expand_over_cap=True, initial_orders=None,
            placement_quota=0, over_cap_key=None, reserve_missing_until=0,
-           additional_orders=None):
+           additional_orders=None, order_moves=None):
     """Bound legal scores; alternate feasible and over-cap frontier turns."""
     if not seeds or budget < len(set(seeds)):
         raise ValueError("Budget must cover the seed placements")
+    order_moves = w_moves if order_moves is None else order_moves
     initial_orders = {} if initial_orders is None else initial_orders
     if type(placement_quota) is not int or placement_quota < 0:
         raise ValueError("Placement quota must be a nonnegative integer")
@@ -299,7 +335,7 @@ def search(problems, adjacency, seeds, *, budget=64, change_placement=True,
             for name in adjacency[score.placement]:
                 yield name, problems[name].existing_order
         if change_order:
-            for order in w_moves(score.order):
+            for order in order_moves(score.order):
                 yield score.placement, order
 
     def visit(name, order):
@@ -368,12 +404,26 @@ def search(problems, adjacency, seeds, *, budget=64, change_placement=True,
     return SearchResult(winner, tuple(scored), invalid, over_cap_turns, termination)
 
 
-def select_compiler_pair(problems, budget):
+def select_compiler_pair(problems, budget, *, low_memory_caps=None):
     """Select among a bounded list of already prepared compiler candidates."""
     if not problems:
         raise UnsupportedGraph("No candidate has a supported ZeroBubble graph")
+    options = {}
+    if low_memory_caps is not None:
+        def deficit(score):
+            if score.peaks is None:
+                return math.inf
+            return sum(max(peak - cap, 0) for peak, cap in zip(score.peaks, low_memory_caps))
+
+        additional_orders = {}
+        for name, problem in problems.items():
+            order = backward_first(problem)
+            if order is not None:
+                additional_orders[name] = order
+        options = dict(placement_quota=8, over_cap_key=deficit,
+                       additional_orders=additional_orders, order_moves=expanded_moves)
     result = search(problems, {name: () for name in problems}, tuple(sorted(problems)),
-                    budget=budget, change_placement=False)
+                    budget=budget, change_placement=False, **options)
     if result.winner is None:
         reason_counts = {status: sum(score.memory_status == status for score in result.scores)
                          for status in ("over_cap", "unmodeled")}
