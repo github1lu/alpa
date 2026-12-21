@@ -4,7 +4,7 @@ The algorithm groups layers into pipeline stages.
 """
 from dataclasses import dataclass
 import logging
-from typing import Sequence, List, Tuple, Dict, Union, Optional
+from typing import Sequence, List, Tuple, Dict, Union, Optional, Mapping
 
 from jax._src.lib import xla_extension as xe
 from jax.core import Var
@@ -82,6 +82,9 @@ class JointZeroBubbleCandidate:
     max_n_succ_stages: Sequence[int]
     transfer_seconds: Optional[Sequence[Sequence[float]]] = None
     update_seconds: Optional[Sequence[float]] = None
+    # Caller-supplied logical peaks by concrete per-mesh order, for this graph
+    # and workload. Missing orders cannot satisfy an explicit cap.
+    logical_memory_peaks: Optional[Mapping[tuple, Sequence[int]]] = None
 
 
 @dataclass
@@ -90,6 +93,7 @@ class JointZeroBubbleStageOption:
 
     candidates: Sequence[JointZeroBubbleCandidate]
     evaluation_budget: int = 64
+    logical_memory_caps: Optional[Sequence[int]] = None
 
 
 @dataclass

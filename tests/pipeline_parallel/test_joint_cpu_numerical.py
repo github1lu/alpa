@@ -110,7 +110,7 @@ def interpret(config, stages, arguments, *, fault=None, observe=None):
     return tuple(value for _, value in outputs), dict(sends)
 
 
-def compile_case(micro, full, size, donated, is_batch, option, batches):
+def compile_case(micro, full, size, donated, is_batch, option, batches, *, expect_rejection=False):
     mesh = VirtualPhysicalMesh([0], [{"NodeManagerAddress": "127.0.0.1"}], 2)
     recorded = []
     task_identity = defaultdict(list)
@@ -123,6 +123,7 @@ def compile_case(micro, full, size, donated, is_batch, option, batches):
 
     def shard_fake(stages, _meshes, _schedule, _count, _mapping, _inputs,
                    _grad_outputs, donations, *_):
+        assert not expect_rejection, "Rejected candidate reached stage sharding"
         recorded.extend(stages)
         return fake_sharded_stages(stages, donations), 0
 

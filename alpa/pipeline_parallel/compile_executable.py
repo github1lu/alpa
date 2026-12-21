@@ -19,7 +19,8 @@ from alpa.pipeline_parallel.schedules import create_pipeline_schedule
 from alpa.pipeline_parallel.zero_bubble import (
     UnsplittableStage, schedule_tasks, split_backward_stages)
 from alpa.pipeline_parallel.zb_joint import (
-    NoFeasiblePair, UnsupportedGraph, build_problem, select_compiler_pair)
+    NoFeasiblePair, UnsupportedGraph, build_problem, logical_memory_admission,
+    select_compiler_pair)
 from alpa.pipeline_parallel.computation import (
     create_donation_mapping, generate_computations_from_modules,
     generate_sharded_xla_computations,
@@ -373,13 +374,17 @@ def _select_joint_pipeline(option, prepare, num_microbatch):
             tail = (0,) * depth
         elif len(tail) != depth:
             raise ValueError("Joint update durations must align with stages")
+        memory = None
+        if option.logical_memory_caps is not None:
+            memory = logical_memory_admission(
+                option.logical_memory_caps, candidate.logical_memory_peaks, depth)
         try:
             pipeline = prepare(candidate.placement, joint_graph=True)
             updates = tuple((stage, mesh, tail[mesh])
                             for stage, mesh in pipeline.apply_grad_placement.items())
             problems[name] = build_problem(
                 name, candidate.phase_seconds, num_microbatch, delays, schedule_tasks,
-                dependency=pipeline.dependency, updates=updates)
+                dependency=pipeline.dependency, updates=updates, memory=memory)
         except (UnsupportedGraph, UnsplittableStage) as exc:
             unsupported.append(f"{name}: {exc}")
             continue

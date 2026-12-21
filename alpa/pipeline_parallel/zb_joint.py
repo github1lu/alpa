@@ -57,6 +57,31 @@ class SearchResult:
     over_cap_turns: int
 
 
+def logical_memory_admission(caps, peaks_by_order, depth):
+    """Require explicitly modeled per-mesh bytes when a caller supplies caps."""
+    limits = tuple(caps)
+    if len(limits) != depth or any(type(value) is not int or value < 0 for value in limits):
+        raise ValueError("Logical memory caps must be one nonnegative byte count per mesh")
+    if peaks_by_order is None:
+        raise ValueError("Logical memory caps require a peak table for each candidate")
+    peaks_by_order = {order: tuple(row) for order, row in peaks_by_order.items()}
+    if any(len(row) != depth or any(type(value) is not int or value < 0 for value in row)
+           for row in peaks_by_order.values()):
+        raise ValueError("Logical memory peaks must be one nonnegative byte count per mesh")
+
+    def admission(execution):
+        # Topological traversal preserves the total order on each compute mesh.
+        order = tuple(tuple(task for task in execution.trace if task[0] == mesh and task[1] != "U")
+                      for mesh in range(depth))
+        peaks = peaks_by_order.get(order)
+        if peaks is None:
+            return "unmodeled", None
+        fits = all(peak <= limit for peak, limit in zip(peaks, limits))
+        return ("modeled_fit" if fits else "over_cap"), peaks
+
+    return admission
+
+
 def stage_labels(depth):
     return (tuple((i, "F") for i in range(depth)) +
             tuple((i, "B") for i in range(depth - 1, 0, -1)) +
@@ -272,9 +297,10 @@ def search(problems, adjacency, seeds, *, budget=64, change_placement=True,
         scored.append(score)
         per_placement[name] = per_placement.get(name, 0) + 1
         rank = execution.time, name, order
-        if status != "over_cap" or expand_over_cap:
+        inadmissible = status in ("over_cap", "unmodeled")
+        if not inadmissible or expand_over_cap:
             owner = name if placement_quota else ""
-            heap = pending.setdefault((owner, status == "over_cap"), [])
+            heap = pending.setdefault((owner, inadmissible), [])
             heapq.heappush(heap, (rank, iter(moves(score))))
         return True
 
@@ -300,7 +326,7 @@ def search(problems, adjacency, seeds, *, budget=64, change_placement=True,
                 over_cap_turns += queue_key[1]
                 next_turn = 1 - queue_key[1]
                 break
-    winner = min((s for s in scored if s.memory_status != "over_cap"),
+    winner = min((s for s in scored if s.memory_status not in ("over_cap", "unmodeled")),
                  key=lambda s: (s.execution.time, s.placement, s.order), default=None)
     return SearchResult(winner, tuple(scored), invalid, over_cap_turns)
 
@@ -312,5 +338,10 @@ def select_compiler_pair(problems, budget):
     result = search(problems, {name: () for name in problems}, tuple(sorted(problems)),
                     budget=budget, change_placement=False)
     if result.winner is None:
-        raise NoFeasiblePair("No admissible placement and order within the search budget")
+        reason_counts = {status: sum(score.memory_status == status for score in result.scores)
+                         for status in ("over_cap", "unmodeled")}
+        raise NoFeasiblePair(
+            f"No admissible placement and order within the search budget "
+            f"({len(result.scores)} scored, {reason_counts['over_cap']} over cap, "
+            f"{reason_counts['unmodeled']} unmodeled)")
     return result.winner
