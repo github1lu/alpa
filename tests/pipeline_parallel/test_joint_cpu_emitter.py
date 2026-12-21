@@ -38,9 +38,9 @@ def sharding(var):
                              (pxla.Replicated(1),))
 
 
-def fake_sharded_stages(pipeline):
+def fake_sharded_stages(computations, donations):
     stages = []
-    for stage, donation in zip(pipeline.stages, pipeline.donate_invars):
+    for stage, donation in zip(computations, donations):
         hlo = SimpleNamespace(is_spmd_partitioned=lambda: True,
                               is_sharding_annotated=lambda: True,
                               to_string=lambda: "CPU instruction fixture")
@@ -78,7 +78,8 @@ class JointCpuEmitterTest(unittest.TestCase):
                     "zero_bubble", pipeline.dependency, pipeline.meshes,
                     pipeline.apply_grad_placement, 2, joint_order=winner.order)
                 emitter = runtime_emitter.PipelineInstEmitter(
-                    stages=fake_sharded_stages(pipeline), global_invars=pipeline.global_invars,
+                    stages=fake_sharded_stages(pipeline.stages, pipeline.donate_invars),
+                    global_invars=pipeline.global_invars,
                     grad_dummy_invars=pipeline.accumulator_mapping,
                     global_outvars=pipeline.global_outvars,
                     concat_vars_mapping=pipeline.concat_vars_mapping, mesh_group=LocalMeshGroup(2),
