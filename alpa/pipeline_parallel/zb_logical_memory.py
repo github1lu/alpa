@@ -34,6 +34,7 @@ def singleton_logical_peaks(pipeline, schedule, batch_invars):
     ops = [[], []]
     seeds = [set(), set()]
     donations = [{}, {}]
+    output_owners = {var: set() for var in pipeline.global_outvars}
 
     def key(var, batch):
         if var in global_inputs and not global_inputs[var]:
@@ -50,6 +51,13 @@ def singleton_logical_peaks(pipeline, schedule, batch_invars):
 
     for stage_id, stage in enumerate(pipeline.stages):
         mesh = mesh_by_stage[stage_id]
+        flags = pipeline.donate_invars[stage_id]
+        if (len(flags) != len(stage.invars) or any(flags[len(stage.outvars):]) or
+                len(set(stage.outvars)) != len(stage.outvars)):
+            raise UnsupportedGraph("Output identities or donation indices are unsupported")
+        for var in stage.outvars:
+            if var in output_owners:
+                output_owners[var].add(mesh)
         for var in stage.invars:
             if var in accumulation:
                 existing = handles.get(key(var, 0), {})
@@ -97,10 +105,17 @@ def singleton_logical_peaks(pipeline, schedule, batch_invars):
         for mesh, run in runs:
             ops[mesh].append(run)
 
+    retained_outputs = [set(), set()]
+    for var, owners in output_owners.items():
+        locations = handles.get(key(var, batch_count - 1), {})
+        if not owners or not owners <= locations.keys():
+            raise UnsupportedGraph("Returned value lacks a modeled producer")
+        for mesh in owners:
+            retained_outputs[mesh].add(locations[mesh])
+
     result = {}
     for mesh, operations in enumerate(ops):
-        retained = {loc[mesh] for var in pipeline.global_outvars
-                    if mesh in (loc := handles.get(key(var, batch_count - 1), {}))}
+        retained = retained_outputs[mesh]
         for initial in seeds[mesh]:
             while initial in donations[mesh]:
                 initial = donations[mesh][initial]
