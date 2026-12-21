@@ -19,7 +19,7 @@ from test_joint_cpu_cuts import train
 from test_joint_cpu_emitter import LocalMeshGroup, fake_sharded_stages
 
 
-def interpret(config, stages, arguments, *, fault=None):
+def interpret(config, stages, arguments, *, fault=None, observe=None):
     """One ready instruction per worker per pass, with ordered CPU mailboxes."""
     op = runtime_emitter.PipelineInstType
     stage_executables = dict(zip(config.executable_uuids, stages))
@@ -34,6 +34,8 @@ def interpret(config, stages, arguments, *, fault=None):
         assert len(parts) == len(inputs.input_local_uuid_lists[worker])
         buffers[worker] = dict(zip(inputs.input_local_uuid_lists[worker], parts))
         streams[worker] = deque(config.instruction_lists[worker])
+        if observe is not None:
+            observe(worker, buffers[worker])
 
     channels = defaultdict(deque)
     sends = defaultdict(list)
@@ -94,6 +96,8 @@ def interpret(config, stages, arguments, *, fault=None):
                     local.pop(key)
             else:
                 raise AssertionError(f"Unsupported CPU fixture instruction {opcode}")
+            if observe is not None:
+                observe(worker, local)
         assert progressed, "Deadlock in emitted instruction streams"
     assert not any(channels.values())
     assert sends == receives
