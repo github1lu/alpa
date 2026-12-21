@@ -19,7 +19,7 @@ from test_joint_cpu_cuts import train
 from test_joint_cpu_emitter import LocalMeshGroup, fake_sharded_stages
 
 
-def interpret(config, stages, arguments, *, fault=None, observe=None):
+def interpret(config, stages, arguments, *, fault=None, observe=None, observe_stage=None):
     """One ready instruction per worker per pass, with ordered CPU mailboxes."""
     op = runtime_emitter.PipelineInstType
     stage_executables = dict(zip(config.executable_uuids, stages))
@@ -78,6 +78,8 @@ def interpret(config, stages, arguments, *, fault=None, observe=None):
                 if task_id in stage_executables:
                     stage = stage_executables[task_id]
                     jaxpr = stage.closed_jaxpr()
+                    if observe_stage is not None:
+                        observe_stage(config.executable_uuids.index(task_id), jaxpr, args)
                     values = core.eval_jaxpr(jaxpr.jaxpr, jaxpr.consts, *args)
                     donation = config.xla_stages[config.executable_uuids.index(task_id)].donated_invars
                     for key, donated in zip(instruction.input_uuids, donation):
