@@ -70,6 +70,19 @@ class JointHandoffTest(unittest.TestCase):
         self.assertEqual([(s.placement, s.order) for s in result.scores],
                          [("A", origin.existing_order), ("B", dest.existing_order)])
 
+    def test_adjacent_weight_task_can_read_the_incoming_gradient(self):
+        depth = 3
+        dependency = joint.linear_dependency(depth)
+        labels = joint.stage_labels(depth)
+        dependency[labels.index((1, "W"))][labels.index((2, "B"))] = 1
+        graph = joint.build_problem("shared", ((1, 1, 1),) * depth, 2,
+                                    ((0, 0), (0, 3)), scheduler.schedule_tasks,
+                                    dependency=dependency)
+        execution = joint.evaluate(graph, graph.existing_order, materialize_ticks=True)
+        parent, child = (2, "B", 0), (1, "W", 0)
+        self.assertEqual(execution.parents[child][parent], 3)
+        self.assertGreaterEqual(execution.trace[child][0], execution.trace[parent][1] + 3)
+
     def test_bad_order_and_unsupported_graph_are_distinct(self):
         bad = (self.problem.existing_order[0][:-1], self.problem.existing_order[1])
         with self.assertRaises(joint.InvalidOrder):

@@ -124,7 +124,9 @@ def build_problem(placement, phases, batches, delays, schedule_tasks, *,
                 lag = 0
             elif src + 1 == mesh and source_phase == phase == "F":
                 lag = delays[src][0]
-            elif src == mesh + 1 and source_phase == "B" and phase in ("B", "BW"):
+            elif src == mesh + 1 and source_phase == "B" and phase in ("B", "BW", "W"):
+                # A split weight task can read the same incoming gradient as
+                # local B. The lag describes availability, with no link booking.
                 lag = delays[mesh][1]
             else:
                 raise UnsupportedGraph("Unsupported cross-mesh producer edge")
