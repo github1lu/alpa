@@ -275,7 +275,7 @@ def w_moves(order):
 
 def search(problems, adjacency, seeds, *, budget=64, change_placement=True,
            change_order=True, expand_over_cap=True, initial_orders=None,
-           placement_quota=0):
+           placement_quota=0, over_cap_key=None):
     """Bound legal scores; alternate feasible and over-cap frontier turns."""
     if not seeds or budget < len(set(seeds)):
         raise ValueError("Budget must cover the seed placements")
@@ -312,8 +312,9 @@ def search(problems, adjacency, seeds, *, budget=64, change_placement=True,
         score = Score(name, order, execution, status, peaks)
         scored.append(score)
         per_placement[name] = per_placement.get(name, 0) + 1
-        rank = execution.time, name, order
         inadmissible = status in ("over_cap", "unmodeled")
+        priority = over_cap_key(score) if inadmissible and over_cap_key is not None else 0
+        rank = priority, execution.time, name, order
         if not inadmissible or expand_over_cap:
             owner = name if placement_quota else ""
             heap = pending.setdefault((owner, inadmissible), [])

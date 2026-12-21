@@ -3,6 +3,7 @@ import argparse
 from dataclasses import replace
 from itertools import chain
 import json
+from math import inf
 from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
@@ -41,7 +42,7 @@ def exact_table(path):
     return result
 
 
-def compare(graphs, tables, moves, cap, oracle):
+def compare(graphs, tables, moves, cap, oracle, *, quota=0, over_cap_key=None):
     problems = {name: replace(g, memory=zb_joint.logical_memory_admission(
         cap, tables[name], g.depth)) for name, g in graphs.items()}
     adjacency = dict.fromkeys(graphs, ())
@@ -49,13 +50,21 @@ def compare(graphs, tables, moves, cap, oracle):
         for budget in (16, 32, 64):
             start = perf_counter_ns()
             result = zb_joint.search(problems, adjacency, tuple(sorted(graphs)),
-                                     budget=budget, change_placement=False)
+                                     budget=budget, change_placement=False,
+                                     placement_quota=quota, over_cap_key=over_cap_key)
             elapsed = perf_counter_ns() - start
             assert len(result.scores) <= budget
             assert all(tables[s.placement][s.order] == s.peaks for s in result.scores)
-            fits_by_cut = {name: [s.execution.time for s in result.scores if
-                                 s.placement == name and s.memory_status == "modeled_fit"]
-                           for name in graphs}
+            fits_by_cut = {name: [] for name in graphs}
+            scored_by_cut = dict.fromkeys(graphs, 0)
+            first_fit = dict.fromkeys(graphs)
+            for number, score in enumerate(result.scores, 1):
+                name = score.placement
+                scored_by_cut[name] += 1
+                if score.memory_status == "modeled_fit":
+                    fits_by_cut[name].append(score.execution.time)
+                    if first_fit[name] is None:
+                        first_fit[name] = dict(global_index=number, cut_index=scored_by_cut[name])
             winner = result.winner
             outcome = None
             if winner:
@@ -67,10 +76,28 @@ def compare(graphs, tables, moves, cap, oracle):
             yield dict(budget=budget, outcome=outcome, scored=len(result.scores),
                        invalid=result.invalid, termination=result.termination, elapsed_ns=elapsed,
                        fits={n: len(v) for n, v in fits_by_cut.items()},
+                       first_fit=first_fit, scored_by_cut=scored_by_cut,
                        best_by_cut={n: min(v) if v else None for n, v in fits_by_cut.items()})
 
 
-def run(pool_path, compiled_logs):
+def policies(archived, pools, cap, queue_ablation):
+    if not queue_ablation:
+        yield "w_only", W_MOVES, archived, 0, None
+        yield "adjacent_and_w", expanded_moves, pools, 0, None
+        return
+
+    def excess(score):
+        if score.peaks is None:
+            return inf
+        return sum(max(peak - limit, 0) for peak, limit in zip(score.peaks, cap))
+
+    yield "time_global", expanded_moves, pools, 0, None
+    yield "time_quota", expanded_moves, pools, 8, None
+    yield "deficit_global", expanded_moves, pools, 0, excess
+    yield "deficit_quota", expanded_moves, pools, 8, excess
+
+
+def run(pool_path, compiled_logs, queue_ablation=False):
     pools = exact_table(pool_path)
     fixture = make_fixture()
     pipelines = fixture[-2]
@@ -92,15 +119,17 @@ def run(pool_path, compiled_logs):
                             for time, order in scores(g, pools[name]))
             for cap in CAPS:
                 oracle = next(row for row in ranked if fits(pools[row[1]][row[2]], cap))
-                for method, moves, tables in (("w_only", W_MOVES, archived),
-                                              ("adjacent_and_w", expanded_moves, pools)):
-                    for row in compare(graphs, tables, moves, cap, oracle):
+                for method, moves, tables, quota, key in policies(
+                        archived, pools, cap, queue_ablation):
+                    for row in compare(graphs, tables, moves, cap, oracle,
+                                       quota=quota, over_cap_key=key):
                         print(json.dumps(dict(process=process, round=round_id, lag=policy, cap=cap,
                                               method=method, exact_time=oracle[0],
                                               exact_cut=oracle[1], **row)), flush=True)
                         outcome = row["outcome"]
-                        if (process, round_id, policy, method, row["budget"]) != (
-                                1, 4, "zero", "adjacent_and_w", 64) or not outcome:
+                        witness = (process, round_id, policy, row["budget"]) == (1, 4, "zero", 64)
+                        check = (cap[0] == 5016 if queue_ablation else method == "adjacent_and_w")
+                        if not witness or not check or not outcome:
                             continue
                         key = outcome["cut"], outcome["order"]
                         if key not in verified:
@@ -113,5 +142,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exact_pool", type=Path)
     parser.add_argument("compiled_logs", type=Path, nargs=3)
+    parser.add_argument("--queue-ablation", action="store_true")
     args = parser.parse_args()
-    run(args.exact_pool, args.compiled_logs)
+    run(args.exact_pool, args.compiled_logs, args.queue_ablation)
