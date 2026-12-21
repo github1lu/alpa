@@ -13,6 +13,8 @@
 
 Alpa is a system for training and serving large-scale neural networks.
 
+This fork includes a [ZeroBubble implementation and benchmark guide](research/README.md).
+
 Scaling neural networks to hundreds of billions of parameters has enabled dramatic breakthroughs such as GPT-3, but training and serving these large-scale neural networks require complicated distributed system techniques.
 Alpa aims to automate large-scale distributed training and serving with just a few lines of code.
 
