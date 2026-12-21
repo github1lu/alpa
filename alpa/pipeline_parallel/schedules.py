@@ -394,13 +394,28 @@ class PipeDreamFlush(PipelineSchedule):
 class ZeroBubbleSchedule(PipeDreamFlush):
     """Greedy split backward with FIFO accumulation, as in PipeDreamFlush."""
 
+    def __init__(self, *, joint_order=None, **kwargs):
+        self.joint_order = joint_order
+        super().__init__(**kwargs)
+
     @property
     def name(self):
         return "zero_bubble"
 
     def _generate_schedule(self):
-        return schedule_tasks(self.num_mesh, self.num_batch, self.dependency,
-                              self.apply_grad_placement)
+        if self.joint_order is None:
+            return schedule_tasks(self.num_mesh, self.num_batch, self.dependency,
+                                  self.apply_grad_placement)
+        from alpa.pipeline_parallel.zb_joint import build_problem, evaluate
+
+        phases = ((0, 0, 0),) * self.num_mesh
+        delays = ((0, 0),) * (self.num_mesh - 1)
+        updates = tuple((stage, mesh, 0)
+                        for stage, mesh in self.apply_grad_placement.items())
+        graph = build_problem("compiled", phases, self.num_batch, delays,
+                              schedule_tasks, dependency=self.dependency,
+                              updates=updates)
+        return evaluate(graph, self.joint_order, materialize_ticks=True).ticks
 
 
 class InferenceSchedule(PipelineSchedule):
@@ -540,8 +555,14 @@ pipeline_schedule["1f1b_overlap_friendly"] = OverlapFriendlyPipeDreamSchedule
 
 
 def create_pipeline_schedule(name, dependency, meshes, apply_grad_placement,
-                             num_batch):
+                             num_batch, *, joint_order=None):
+    kwargs = {}
+    if joint_order is not None:
+        if name != "zero_bubble":
+            raise ValueError("A joint order requires the zero_bubble schedule")
+        kwargs["joint_order"] = joint_order
     return pipeline_schedule[name](dependency=dependency,
                                    meshes=meshes,
                                    apply_grad_placement=apply_grad_placement,
-                                   num_batch=num_batch)
+                                   num_batch=num_batch,
+                                   **kwargs)

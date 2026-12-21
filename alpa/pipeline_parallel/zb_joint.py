@@ -281,3 +281,14 @@ def search(problems, adjacency, seeds, *, budget=64, change_placement=True,
     winner = min((s for s in scored if s.memory_status != "over_cap"),
                  key=lambda s: (s.execution.time, s.placement, s.order), default=None)
     return SearchResult(winner, tuple(scored), invalid, over_cap_turns)
+
+
+def select_compiler_pair(problems, budget):
+    """Select among a bounded list of already prepared compiler candidates."""
+    if not problems:
+        raise UnsupportedGraph("No candidate has a supported ZeroBubble graph")
+    result = search(problems, {name: () for name in problems}, tuple(sorted(problems)),
+                    budget=budget, change_placement=False)
+    if result.winner is None:
+        raise NoFeasiblePair("No admissible placement and order within the search budget")
+    return result.winner
