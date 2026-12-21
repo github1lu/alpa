@@ -100,14 +100,9 @@ class JointCpuEmitterTest(unittest.TestCase):
                 self.assert_worker_buffers(config)
                 weight_id = graph.stage_ids.index((1, "W"))
                 shared = set(pipeline.stages[0].outvars) & set(pipeline.stages[weight_id].invars)
-                if label == "A":
-                    self.assertTrue(pipeline.dependency[weight_id, 0])
-                    self.assertEqual(len(shared), 1)
-                    self.assert_activation_lifetime(config, emitter, next(iter(shared)), weight_id)
-                else:
-                    # A local forward can re-emit a variable with the same
-                    # identity. Its downstream producer is then local.
-                    self.assertFalse(pipeline.dependency[weight_id, 0])
+                self.assertTrue(pipeline.dependency[weight_id, 0])
+                self.assertEqual(len(shared), 1)
+                self.assert_activation_lifetime(config, emitter, next(iter(shared)), weight_id)
                 print(f"cut={label} opcodes={dict(Counter(i.opcode.name for stream in config.instruction_lists.values() for i in stream))}")
 
     def assert_worker_buffers(self, config):
