@@ -31,11 +31,11 @@ export PYTHONUNBUFFERED=1
 
 if [[ "$mode" == repeat ]]; then
     placement=$(realpath "$3")
-    read -r microbatches microbatch_size <<< "$("$env_dir/bin/python" -c '
+    read -r model microbatches microbatch_size <<< "$("$env_dir/bin/python" -c '
 import json, sys
 with open(sys.argv[1]) as stream:
     placement = json.load(stream)
-print(placement["microbatches"], placement["microbatch_size"])
+print(placement.get("model", "350M"), placement["microbatches"], placement["microbatch_size"])
 ' "$placement")"
 fi
 
@@ -81,7 +81,10 @@ elif [[ "$mode" == replay ]]; then
     python "$driver" --microbatches 4 --timeout 3600 "${@:3}" --output "$output"
 elif [[ "$mode" == repeat ]]; then
     unset ALPA_PROFILE_NVTX
-    python "$driver" --child --schedule zero_bubble --placement "$placement"         --microbatches "$microbatches" --microbatch-size "$microbatch_size"         --warmup 5 --steps 40 --result "$output/time-zero_bubble-$microbatches.json"
+    python "$driver" --child --model "$model" --schedule zero_bubble \
+        --placement "$placement" --microbatches "$microbatches" \
+        --microbatch-size "$microbatch_size" --warmup 5 --steps 40 \
+        --result "$output/time-zero_bubble-$microbatches.json"
 else
     export ALPA_PROFILE_NVTX=1
     for count in 4 8 16; do

@@ -65,7 +65,7 @@ def placement_key(plan):
     return tuple(Stage(*stage[:4]) for stage in plan)
 
 
-def compare(snapshot, frozen=None, finalist_dir=None):
+def compare(snapshot, frozen=None, finalist_dir=None, include_exhaustive_winner=False):
     pool = enumerate_pool(snapshot)
     plans = pool["plans"]
     placement = snapshot["placement"]
@@ -194,6 +194,11 @@ def compare(snapshot, frozen=None, finalist_dir=None):
     rerank = dict(single_family=top_k([best_model]), cross_family=top_k(generators))
     replay_time = {key: replay(key) for key in plans}
     full_winner = min(plans, key=lambda key: (replay(key), key))
+    full_ties = [key for key in plans if math.isclose(
+        replay(key), replay(full_winner), rel_tol=1e-12, abs_tol=1e-12)]
+    direct_winner = trial(best_model)["placement"]
+    exhaustive_challenger = next(key for key in (original, direct_winner, full_winner)
+                                 if key in full_ties)
     best_by_depth = {depth: min((key for key in plans if len(plans[key]["stages"]) == depth),
                                 key=lambda key: (replay(key), key))
                      for depth, counts in pool["counts"].items() if counts["feasible"]}
@@ -201,14 +206,13 @@ def compare(snapshot, frozen=None, finalist_dir=None):
     rerank_finalists = [row["winner"] for rows in rerank.values()
                         for row in rows if row["k"] == finalist_k]
     finalists = list(dict.fromkeys([
-        original, trial(best_model)["placement"],
+        original, direct_winner,
         # Keep the exhaustive winner as a separate diagnostic in frozen runs.
         *([full_winner] if frozen is None else []),
+        *([exhaustive_challenger] if include_exhaustive_winner else []),
         *rerank_finalists,
         *(key for depth, key in best_by_depth.items()
           if frozen is None and depth < 4 and replay(key) <= replay(full_winner) * 1.05)]))
-    full_ties = [key for key in plans if math.isclose(
-        replay(key), replay(full_winner), rel_tol=1e-12, abs_tol=1e-12)]
     original_time = replay_time[original]
     original_ties = sum(math.isclose(seconds, original_time, rel_tol=1e-12,
                                      abs_tol=1e-12)
@@ -233,6 +237,7 @@ def compare(snapshot, frozen=None, finalist_dir=None):
                 coarse_trials=coarse_count, settings=setting_rows, analytical=analytical,
                 unique_placements_by_family=family_ids, promoted=sorted(promote),
                 replay_seconds=replay_time, rerank=rerank, full_pool_winner=full_winner,
+                exhaustive_replay_challenger=exhaustive_challenger,
                 original_replay_rank=original_rank, original_replay_tie_count=original_ties,
                 finalist_replay_delta_seconds=finalist_deltas,
                 full_pool_replay_delta_seconds=replay_time[full_winner] - original_time,
@@ -249,10 +254,13 @@ def main():
                         help="Reuse selected objectives and reranking generators from this report")
     parser.add_argument("--finalist-dir", type=Path,
                         help="Write ready-to-replay placements under a new directory")
+    parser.add_argument("--include-exhaustive-winner", action="store_true",
+                        help="Export a full-pool replay winner even in frozen mode")
     args = parser.parse_args()
     snapshot = json.loads(args.snapshot.read_text())
     frozen = json.loads(args.frozen_from.read_text()) if args.frozen_from else None
-    result = compare(snapshot, frozen=frozen, finalist_dir=args.finalist_dir)
+    result = compare(snapshot, frozen=frozen, finalist_dir=args.finalist_dir,
+                     include_exhaustive_winner=args.include_exhaustive_winner)
     args.output.write_text(json.dumps(result, indent=2) + "\n")
 
 
