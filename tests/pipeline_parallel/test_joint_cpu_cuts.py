@@ -42,7 +42,7 @@ class JointCpuCutsTest(unittest.TestCase):
         first = ManualStageOption([[0], [1, 2]], [(1, 1)] * 2, [(1, 1)] * 2, [{}, {}])
         second = replace(first, forward_stage_layer_ids=[[0, 1], [2]])
         placements = dict(A=first, B=second)
-        cheap = ((10, 0, 1), (1, 1, 6))
+        cheap = {"A": ((10, 0, 1), (1, 1, 6)), "B": ((1, 0, 1), (1, 1, 1))}
         expensive = ((20, 0, 5), (10, 10, 10))
 
         def mesh():
@@ -52,15 +52,18 @@ class JointCpuCutsTest(unittest.TestCase):
             micro, full, size, donate, mesh(), 2, "zero_bubble", options, placement,
             joint_graph=True) for name, placement in placements.items()}
 
-        for winner, ids, owner in (("A", ("B", "A"), 1), ("B", ("A", "B"), 0)):
-            with self.subTest(winner=winner):
+        local_by_cut = {}
+        cases = ((winner, ids, owner) for winner, owner in (("A", 1), ("B", 0))
+                 for ids in (("A", "B"), ("B", "A")))
+        for winner, ids, owner in cases:
+            with self.subTest(winner=winner, enumeration=ids):
                 active_mesh = mesh()
 
                 def virtual_launch(slices):
                     active_mesh.launched_physical_mesh_group = tuple(slices)
 
                 candidates = tuple(JointZeroBubbleCandidate(
-                    name, placements[name], cheap if name == winner else expensive,
+                    name, placements[name], cheap[name] if name == winner else expensive,
                     (1, 0), update_seconds=(1, 1)) for name in ids)
                 with patch.object(compiler, "shard_each_stage",
                                   side_effect=lambda stages, *_: (stages, 0)) as shard, \
@@ -84,7 +87,7 @@ class JointCpuCutsTest(unittest.TestCase):
                                  if middle in stage.invars]
                 self.assertEqual(actual_owners, [owner])
                 graph = build_problem(
-                    winner, cheap, 2, ((0, 0),), schedule_tasks,
+                    winner, cheap[winner], 2, ((0, 0),), schedule_tasks,
                     dependency=prepared[winner].dependency,
                     updates=tuple((i, m, 1)
                                   for i, m in prepared[winner].apply_grad_placement.items()))
@@ -97,7 +100,11 @@ class JointCpuCutsTest(unittest.TestCase):
                                            for batch_id, stage in (row[mesh_id],)
                                            if stage < len(labels)) for mesh_id in range(2))
                 self.assertEqual(local_orders, actual.joint_order)
-                self.assertNotEqual(local_orders, graph.existing_order)
+                if winner == "A":
+                    self.assertNotEqual(local_orders, graph.existing_order)
+                else:
+                    self.assertEqual(local_orders, graph.existing_order)
+                self.assertEqual(local_orders, local_by_cut.setdefault(winner, local_orders))
                 ticks = {task: i for i, row in enumerate(actual.schedules)
                          for task in row if task is not None}
                 for batch_id, consumer in ticks:
@@ -105,3 +112,4 @@ class JointCpuCutsTest(unittest.TestCase):
                         if depends:
                             self.assertLess(ticks[batch_id, producer], ticks[batch_id, consumer])
                 print(f"cut={winner} middle_parameter_mesh={owner} order={actual.joint_order}")
+        self.assertNotEqual(local_by_cut["A"], local_by_cut["B"])
