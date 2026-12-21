@@ -47,8 +47,16 @@ class CostModel:
             + (self.secondary * max(map(self.critical, plan)) if self.family == "critical" else 0.))
 
 
-def solve(candidates, layers, devices, batches, model):
-    """Enumerate the finite workload and critical ceilings, then solve suffixes."""
+def solve(candidates, layers, devices, batches, model, *, boundary_penalty=None,
+          stage_allowed=None, window_allowed=None):
+    """Solve the surrogate with optional additive, nonnegative adjacent edge costs.
+
+    The callback receives two consecutive stage candidates and returns seconds
+    for that pair's contribution to the complete placement objective.
+    The optional stage predicate receives (candidate, total depth, position).
+    A window predicate receives (predecessor, candidate, successor, depth,
+    position), with None at the two pipeline endpoints.
+    """
     if model.family not in ("bubble", "split_bubble", "critical", "position", "adjacent"):
         raise ValueError(f"Unknown objective {model.family}")
     if not all(math.isfinite(x) and x >= 0
@@ -65,8 +73,29 @@ def solve(candidates, layers, devices, batches, model):
         criticals.add(critical)
     uses_critical_peak = model.family == "critical" and model.secondary > 0
     critical_limits = sorted(criticals) if uses_critical_peak else (math.inf,)
-    uses_edges = model.family == "adjacent" and (model.primary > 0 or model.secondary > 0)
+    uses_edges = (boundary_penalty is not None or
+                  (model.family == "adjacent" and (model.primary > 0 or model.secondary > 0)))
+
+    @lru_cache(None)
+    def boundary(left, right):
+        if boundary_penalty is None or left is None:
+            return 0.
+        value = boundary_penalty(left, right)
+        if not math.isfinite(value) or value < 0:
+            raise ValueError("Expected finite nonnegative boundary cost")
+        return value
+
     best, selected = math.inf, None
+
+    @lru_cache(None)
+    def allowed(stage, depth, index):
+        return stage_allowed is None or stage_allowed(stage, depth, index)
+
+    keeps_previous = uses_edges or window_allowed is not None
+
+    @lru_cache(None)
+    def window(left, stage, right, depth, index):
+        return window_allowed is None or window_allowed(left, stage, right, depth, index)
 
     for cap in sorted(workloads):
         if batches * cap >= best:
@@ -76,28 +105,38 @@ def solve(candidates, layers, devices, batches, model):
                 break
             for depth in range(2, min(layers, devices) + 1):
                 @lru_cache(None)
-                def suffix(start, left, stages, previous):
+                def suffix(start, left, stages, previous, older):
                     if stages == 0:
-                        return (0., ()) if start == layers and left == 0 else (math.inf, ())
+                        if (start == layers and left == 0
+                                and window(older, previous, None, depth, depth - 1)):
+                            return 0., ()
+                        return math.inf, ()
                     if left < stages or layers - start < stages:
                         return math.inf, ()
                     low, plan = math.inf, ()
                     for stage, load, critical in by_start[start]:
                         if (load > cap or critical > critical_cap or stage.devices > left
-                                or stage.limit < stages - 1):
+                                or stage.limit < stages - 1
+                                or not allowed(stage, depth, depth - stages)):
+                            continue
+                        if (previous is not None
+                                and not window(older, previous, stage, depth, depth - stages - 1)):
                             continue
                         rest, tail = suffix(stage.end, left - stage.devices, stages - 1,
-                                            stage if uses_edges else None)
+                                            stage if keeps_previous else None,
+                                            previous if window_allowed is not None else None)
                         cost = (rest + model.stage_cost(stage, depth, depth - stages)
-                                + model.edge_cost(previous, stage))
+                                + model.edge_cost(previous, stage)
+                                + boundary(previous, stage))
                         if cost < low:
                             low, plan = cost, (stage, *tail)
                     return low, plan
 
-                _, plan = suffix(0, devices, depth, None)
+                _, plan = suffix(0, devices, depth, None, None)
                 suffix.cache_clear()
                 if plan:
-                    value = model.score(plan, batches)
+                    value = model.score(plan, batches) + sum(
+                        boundary(left, right) for left, right in zip(plan, plan[1:]))
                     if value < best:
                         best, selected = value, plan
     return best, selected
