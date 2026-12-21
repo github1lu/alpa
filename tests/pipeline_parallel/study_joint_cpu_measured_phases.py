@@ -141,8 +141,11 @@ def run():
                                   dependency=pipeline.dependency, updates=tuple(
                                       (i, m, tail[m]) for i, m in pipeline.apply_grad_placement.items()))
             rankings.extend((evaluate(graph, order).time, name, order) for order in tables[name])
-            candidates.append(JointZeroBubbleCandidate(name, placements[name], phases, (1, 0),
-                                                       transfer_seconds=(delays,), update_seconds=tail))
+            seconds = tuple(tuple(value * 1e-9 for value in row) for row in phases)
+            candidates.append(JointZeroBubbleCandidate(
+                name, placements[name], seconds, (1, 0),
+                transfer_seconds=(tuple(v * 1e-9 for v in delays),),
+                update_seconds=tuple(v * 1e-9 for v in tail)))
         rankings.sort()
         free = {name: next(t for t, cut, _ in rankings if cut == name) for name in pipelines}
         for cap in caps:
@@ -158,9 +161,12 @@ def run():
                 cfg, stages = compile_case(
                     micro, full, size, donate, batch, JointZeroBubbleStageOption(
                         tuple(candidates), 64, cap, estimate_singleton_memory=True), 4)
-                _, selected, order = allowed[0]
-                assert cfg.manual_stage_option.forward_stage_layer_ids == placements[selected].forward_stage_layer_ids
-                assert cfg.schedule.joint_order == order
+                selected = next(n for n, placement in placements.items() if
+                                placement.forward_stage_layer_ids ==
+                                cfg.manual_stage_option.forward_stage_layer_ids)
+                order = cfg.schedule.joint_order
+                winner_time = next(t for t, n, o in allowed if (n, o) == (selected, order))
+                assert winner_time == allowed[0][0]
                 _, peaks = logical_bytes(cfg, args)
                 assert tuple(peaks[m] for m in range(2)) == tables[selected][order]
                 actual, _ = interpret(cfg, stages, args)
