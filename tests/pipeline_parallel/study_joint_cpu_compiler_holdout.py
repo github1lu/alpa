@@ -1,6 +1,9 @@
 """Pass frozen held-out CPU byte profiles through actual compiler admission."""
 import argparse
 import json
+from dataclasses import replace
+from time import perf_counter
+from unittest.mock import patch
 from pathlib import Path
 
 from jax import core, linear_util as lu
@@ -38,7 +41,7 @@ def read_holdout(path):
     return tables, controls
 
 
-def run(path):
+def run(path, *, estimate_memory=False):
     tables, controls = read_holdout(path)
     recoveries = 0
     for fixture, bias, delays, caps, low in WITNESSES:
@@ -78,8 +81,12 @@ def run(path):
         assert control["oracle"] == list(oracle[:2])
         expected_low = control["joint"]["candidate"]
         for budget in (low, max(high, low + 1)):
-            option = JointZeroBubbleStageOption(tuple(candidates), budget, caps)
+            selected_candidates = (tuple(replace(c, logical_memory_peaks=None) for c in candidates)
+                                   if estimate_memory else tuple(candidates))
+            option = JointZeroBubbleStageOption(
+                selected_candidates, budget, caps, estimate_singleton_memory=estimate_memory)
             should_miss = budget == low and expected_low is None
+            timer = perf_counter()
             try:
                 config, stages = compile_case(
                     micro, full, size, donated, batch, option, batches,
@@ -88,8 +95,10 @@ def run(path):
                 assert should_miss
                 recoveries += 1
                 print(json.dumps(dict(fixture=fixture, budget=budget, caps=caps,
-                                      miss=str(error), known_oracle=oracle[:2])), flush=True)
+                                      miss=str(error), known_oracle=oracle[:2],
+                                      compiler_s=perf_counter() - timer)), flush=True)
                 continue
+            compile_elapsed = perf_counter() - timer
             assert not should_miss
             cut = str(len(config.manual_stage_option.forward_stage_layer_ids[0]))
             order = config.schedule.joint_order
@@ -106,11 +115,44 @@ def run(path):
             for result, reference in zip(actual, expected):
                 np.testing.assert_allclose(result, reference, atol=2e-7, rtol=2e-6)
             print(json.dumps(dict(fixture=fixture, budget=budget, caps=caps, winner=cut,
-                                  estimate=estimate, peaks=emitted_bytes, order=order)), flush=True)
-    assert recoveries >= 1
+                                  estimate=estimate, peaks=emitted_bytes, order=order,
+                                  compiler_s=compile_elapsed)), flush=True)
+        if fixture == 0 and estimate_memory:
+            controls_for_fixture(micro, full, size, donated, batch, batches, option, candidates)
+    assert recoveries == 2
+
+
+def controls_for_fixture(micro, full, size, donation, batch, batches, option, supplied):
+    def rejected(spec, exception_type, match):
+        try:
+            compile_case(micro, full, size, donation, batch, spec, batches, expect_rejection=True)
+        except exception_type as error:
+            assert match in str(error)
+            print(json.dumps(dict(control=match, rejection=str(error))), flush=True)
+        else:
+            raise AssertionError(match)
+
+    rejected(replace(option, logical_memory_caps=(1632, 1347), evaluation_budget=19),
+             NoFeasiblePair, "frontier_exhausted; 18 scored, 18 over cap, 0 unmodeled")
+    rejected(replace(option, logical_memory_caps=None), ValueError, "require logical caps")
+    rejected(replace(option, candidates=tuple(supplied)), ValueError,
+             "either singleton estimates or a supplied logical peak table")
+    prepare = compiler._prepare_pipeline
+
+    def unsupported(*args, **kwargs):
+        pipeline = prepare(*args, **kwargs)
+        # Keep the real candidate graph. Advertise an unsupported collective
+        # only at the modeled byte-accounting boundary.
+        return replace(pipeline, allreduce_groups=[object()])
+
+    with patch.object(compiler, "_prepare_pipeline", side_effect=unsupported):
+        rejected(replace(option, evaluation_budget=19), NoFeasiblePair,
+                 "frontier_exhausted; 18 scored, 0 over cap, 18 unmodeled")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("holdout_log", type=Path)
-    run(parser.parse_args().holdout_log)
+    parser.add_argument("--estimate", action="store_true")
+    args = parser.parse_args()
+    run(args.holdout_log, estimate_memory=args.estimate)

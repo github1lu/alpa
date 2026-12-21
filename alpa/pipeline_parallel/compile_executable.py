@@ -19,8 +19,9 @@ from alpa.pipeline_parallel.schedules import create_pipeline_schedule
 from alpa.pipeline_parallel.zero_bubble import (
     UnsplittableStage, schedule_tasks, split_backward_stages)
 from alpa.pipeline_parallel.zb_joint import (
-    NoFeasiblePair, UnsupportedGraph, build_problem, logical_memory_admission,
-    select_compiler_pair)
+    NoFeasiblePair, UnsupportedGraph, build_problem, execution_order,
+    logical_memory_admission, logical_memory_limits, select_compiler_pair)
+from alpa.pipeline_parallel.zb_logical_memory import singleton_logical_peaks
 from alpa.pipeline_parallel.computation import (
     create_donation_mapping, generate_computations_from_modules,
     generate_sharded_xla_computations,
@@ -165,7 +166,7 @@ def compile_pipeshard_executable_internal(
             raise UnsupportedGraph("Joint placement needs an unsliced virtual mesh")
         if stage_input_shardings is not None or parsed_manual_sharding_option is not None:
             raise UnsupportedGraph("Joint placement needs candidate-independent sharding inputs")
-        pipeline = _select_joint_pipeline(stage_option, prepare, num_microbatch)
+        pipeline = _select_joint_pipeline(stage_option, prepare, num_microbatch, batch_invars)
     else:
         pipeline = prepare(
             stage_option, joint_graph=getattr(stage_option, "zero_bubble_order", None) is not None)
@@ -347,8 +348,33 @@ class _PreparedPipeline:
     gensym_func: object
 
 
-def _select_joint_pipeline(option, prepare, num_microbatch):
+def _estimated_memory_admission(pipeline, caps, batches, batch_invars):
+    depth = len(pipeline.meshes)
+    caps = logical_memory_limits(caps, depth)
+
+    def admission(execution):
+        try:
+            schedule = create_pipeline_schedule(
+                "zero_bubble", pipeline.dependency, pipeline.meshes,
+                pipeline.apply_grad_placement, batches,
+                joint_order=execution_order(execution, depth))
+            peaks = singleton_logical_peaks(pipeline, schedule, batch_invars)
+        except UnsupportedGraph:
+            return "unmodeled", None
+        modeled_peaks = tuple(peaks[i] for i in range(depth))
+        return ("modeled_fit" if all(peak <= cap for peak, cap in zip(modeled_peaks, caps))
+                else "over_cap"), modeled_peaks
+
+    return admission
+
+
+def _select_joint_pipeline(option, prepare, num_microbatch, batch_invars=None):
     candidates = tuple(option.candidates)
+    estimate = option.estimate_singleton_memory
+    if estimate and (option.logical_memory_caps is None or batch_invars is None):
+        raise ValueError("Singleton memory estimates require logical caps and batch input flags")
+    if estimate and any(c.logical_memory_peaks is not None for c in candidates):
+        raise ValueError("Use either singleton estimates or a supplied logical peak table")
     names = [candidate.placement_id for candidate in candidates]
     if (not names or any(not isinstance(name, str) or not name for name in names) or
             len(set(names)) != len(names) or type(option.evaluation_budget) is not int or
@@ -375,11 +401,14 @@ def _select_joint_pipeline(option, prepare, num_microbatch):
         elif len(tail) != depth:
             raise ValueError("Joint update durations must align with stages")
         memory = None
-        if option.logical_memory_caps is not None:
+        if option.logical_memory_caps is not None and not estimate:
             memory = logical_memory_admission(
                 option.logical_memory_caps, candidate.logical_memory_peaks, depth)
         try:
             pipeline = prepare(candidate.placement, joint_graph=True)
+            if estimate:
+                memory = _estimated_memory_admission(
+                    pipeline, option.logical_memory_caps, num_microbatch, batch_invars)
             updates = tuple((stage, mesh, tail[mesh])
                             for stage, mesh in pipeline.apply_grad_placement.items())
             problems[name] = build_problem(

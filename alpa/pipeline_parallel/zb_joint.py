@@ -65,11 +65,22 @@ class SearchResult:
     termination: str
 
 
-def logical_memory_admission(caps, peaks_by_order, depth):
-    """Require explicitly modeled per-mesh bytes when a caller supplies caps."""
+def logical_memory_limits(caps, depth):
     limits = tuple(caps)
     if len(limits) != depth or any(type(value) is not int or value < 0 for value in limits):
         raise ValueError("Logical memory caps must be one nonnegative byte count per mesh")
+    return limits
+
+
+def execution_order(execution, depth):
+    # Topological traversal preserves the total order on each compute mesh.
+    return tuple(tuple(task for task in execution.trace if task[0] == mesh and task[1] != "U")
+                 for mesh in range(depth))
+
+
+def logical_memory_admission(caps, peaks_by_order, depth):
+    """Require explicitly modeled per-mesh bytes when a caller supplies caps."""
+    limits = logical_memory_limits(caps, depth)
     if peaks_by_order is None:
         raise ValueError("Logical memory caps require a peak table for each candidate")
     peaks_by_order = {order: tuple(row) for order, row in peaks_by_order.items()}
@@ -78,10 +89,7 @@ def logical_memory_admission(caps, peaks_by_order, depth):
         raise ValueError("Logical memory peaks must be one nonnegative byte count per mesh")
 
     def admission(execution):
-        # Topological traversal preserves the total order on each compute mesh.
-        order = tuple(tuple(task for task in execution.trace if task[0] == mesh and task[1] != "U")
-                      for mesh in range(depth))
-        peaks = peaks_by_order.get(order)
+        peaks = peaks_by_order.get(execution_order(execution, depth))
         if peaks is None:
             return "unmodeled", None
         fits = all(peak <= limit for peak, limit in zip(peaks, limits))

@@ -94,6 +94,8 @@ class JointZeroBubbleStageOption:
     candidates: Sequence[JointZeroBubbleCandidate]
     evaluation_budget: int = 64
     logical_memory_caps: Optional[Sequence[int]] = None
+    # Use prepared singleton graph accounting instead of supplied peak tables.
+    estimate_singleton_memory: bool = False
 
 
 @dataclass
