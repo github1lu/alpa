@@ -16,7 +16,10 @@ from alpa.pipeline_parallel.pipeshard_executable import PipeshardDriverExecutabl
 from alpa.pipeline_parallel.runtime_emitter import (
     OverlapFriendlyPipelineInstEmitter, PipelineInstEmitter)
 from alpa.pipeline_parallel.schedules import create_pipeline_schedule
-from alpa.pipeline_parallel.zero_bubble import split_backward_stages
+from alpa.pipeline_parallel.zero_bubble import (
+    UnsplittableStage, schedule_tasks, split_backward_stages)
+from alpa.pipeline_parallel.zb_joint import (
+    NoFeasiblePair, UnsupportedGraph, build_problem, select_compiler_pair)
 from alpa.pipeline_parallel.computation import (
     create_donation_mapping, generate_computations_from_modules,
     generate_sharded_xla_computations,
@@ -30,7 +33,7 @@ from alpa.pipeline_parallel.apply_grad import (
 from alpa.pipeline_parallel.layer_construction import LayerOption
 from alpa.pipeline_parallel.schedules import gen_dependency_with_stages
 from alpa.pipeline_parallel.stage_construction import (
-    cluster_layers_and_slice_mesh, StageOption)
+    cluster_layers_and_slice_mesh, JointZeroBubbleStageOption, StageOption)
 from alpa.pipeline_parallel.stage_profiling import CompileWorkerPool
 from alpa.shard_parallel.auto_sharding import (AutoShardingOption,
                                                hlo_sharding_to_sharding_spec)
@@ -148,6 +151,114 @@ def compile_pipeshard_executable_internal(
         stage_input_shardings: Forcibly set sharding specs of input vars of
           each stage.
     """
+    def prepare(option, *, joint_graph=False):
+        return _prepare_pipeline(
+            closed_jaxpr, full_batch_closed_jaxpr, micro_batch_size, donated_invars,
+            virtual_mesh, num_microbatch, pipeline_schedule, default_as_option,
+            option, joint_graph=joint_graph)
+
+    if isinstance(stage_option, JointZeroBubbleStageOption):
+        if pipeline_schedule != "zero_bubble":
+            raise ValueError("Joint placement requires the zero_bubble schedule")
+        if virtual_mesh.launched_physical_mesh_group is not None:
+            raise UnsupportedGraph("Joint placement needs an unsliced virtual mesh")
+        if stage_input_shardings is not None or parsed_manual_sharding_option is not None:
+            raise UnsupportedGraph("Joint placement needs candidate-independent sharding inputs")
+        pipeline = _select_joint_pipeline(stage_option, prepare, num_microbatch)
+    else:
+        pipeline = prepare(
+            stage_option, joint_graph=getattr(stage_option, "zero_bubble_order", None) is not None)
+
+    global_invars = pipeline.global_invars
+    global_outvars = pipeline.global_outvars
+    jax_all_stages = pipeline.stages
+    sliced_virtual_meshes = pipeline.meshes
+    num_meshes = len(sliced_virtual_meshes)
+    manual_stage_option = pipeline.placement
+    schedule = create_pipeline_schedule(
+        pipeline_schedule,
+        dependency=pipeline.dependency,
+        meshes=sliced_virtual_meshes,
+        apply_grad_placement=pipeline.apply_grad_placement,
+        num_batch=num_microbatch,
+        joint_order=manual_stage_option.zero_bubble_order)
+
+    # Forcibly set the sharding specs of global invars and outvars.
+    # FIXME(yonghao): the invar can appear on multiple meshes and thus different
+    # sharding specs
+    if global_input_shardings:
+        assert len(global_input_shardings) == len(global_invars)
+        input_sharding_dict = dict(zip(global_invars, global_input_shardings))
+    else:
+        input_sharding_dict = {}
+    if global_output_shardings:
+        assert len(global_output_shardings) == len(global_outvars)
+        output_sharding_dict = dict(zip(global_outvars,
+                                        global_output_shardings))
+    else:
+        output_sharding_dict = {}
+    if parsed_manual_sharding_option is not None:
+        assert (global_input_shardings is None and
+                global_output_shardings is None)
+        (input_sharding_dicts,
+         output_sharding_dicts) = get_manual_input_output_sharding_specs(
+             jax_all_stages, manual_stage_option.submesh_logical_shapes,
+             parsed_manual_sharding_option, global_invars, global_outvars,
+             schedule.stage_mesh_mapping, pipeline.fwd_intermediates)
+    else:
+        input_sharding_dicts = [input_sharding_dict] * num_meshes
+        output_sharding_dicts = [output_sharding_dict] * num_meshes
+
+    # Call auto-sharding pass to shard each stage
+    xla_stages, total_flops = shard_each_stage(
+        jax_all_stages, sliced_virtual_meshes, schedule, num_meshes,
+        pipeline.accumulator_mapping, global_invars, pipeline.acc_grad_outvars,
+        pipeline.donate_invars, num_microbatch,
+        manual_stage_option.submesh_logical_shapes,
+        manual_stage_option.submesh_autosharding_option_dicts,
+        default_as_option, input_sharding_dicts, output_sharding_dicts,
+        stage_input_shardings, name_base, pipeline.gensym_func)
+    total_flops *= num_microbatch
+    debug_compilation_time("shard stages")
+
+    # Launch the physical mesh group
+    if virtual_mesh.launched_physical_mesh_group is None:
+        virtual_mesh.get_physical_mesh_group(sliced_virtual_meshes)
+    debug_compilation_time("launch meshes")
+
+    # Wrap all things into a distributed runtime
+    # TODO(yonghao): use virtual mesh instead of launched physical group
+    emitter_kwargs = dict(stages=xla_stages,
+                          global_invars=global_invars,
+                          grad_dummy_invars=pipeline.accumulator_mapping,
+                          global_outvars=global_outvars,
+                          concat_vars_mapping=pipeline.concat_vars_mapping,
+                          mesh_group=virtual_mesh.launched_physical_mesh_group,
+                          schedule=schedule,
+                          is_batch=batch_invars,
+                          num_batch=num_microbatch,
+                          default_auto_sharding_option=default_as_option,
+                          manual_stage_option=manual_stage_option,
+                          flop_count=total_flops,
+                          allreduce_groups=pipeline.allreduce_groups)
+    if pipeline_schedule == "1f1b_overlap_friendly":
+        emitter_cls = OverlapFriendlyPipelineInstEmitter
+        emitter_kwargs["outvar_def_order"] = [
+            stage.outvars_def_order() for stage in jax_all_stages
+        ]
+    else:
+        emitter_cls = PipelineInstEmitter
+    pipeshard_config = emitter_cls(**emitter_kwargs).compile()
+
+    debug_compilation_time("runtime emitter")
+    return pipeshard_config
+
+
+def _prepare_pipeline(closed_jaxpr, full_batch_closed_jaxpr, micro_batch_size,
+                      donated_invars, virtual_mesh, num_microbatch,
+                      pipeline_schedule, default_as_option, stage_option,
+                      *, joint_graph=False):
+    """Prepare a candidate with its own symbols, outputs and donation state."""
     global_invars = closed_jaxpr.jaxpr.invars
     gensym_func = gensym([closed_jaxpr.jaxpr])
     inference_mode = (pipeline_schedule == "inference")
@@ -201,85 +312,92 @@ def compile_pipeshard_executable_internal(
         post_microbatch_bound, gensym_func)
     debug_compilation_time("apply grad")
 
-    # Generate pipeline schedule and placement
-    dependency, fwd_intermediates = gen_dependency_with_stages(
-        jax_pipeline_stages, num_meshes, sliced_apply_grad_stages)
-    schedule = create_pipeline_schedule(
-        pipeline_schedule,
-        dependency=dependency,
-        meshes=sliced_virtual_meshes,
-        apply_grad_placement=apply_grad_placement,
-        num_batch=num_microbatch)
-
-    # Forcibly set the sharding specs of global invars and outvars.
-    # FIXME(yonghao): the invar can appear on multiple meshes and thus different
-    # sharding specs
-    if global_input_shardings:
-        assert len(global_input_shardings) == len(global_invars)
-        input_sharding_dict = dict(zip(global_invars, global_input_shardings))
+    # Donation may rewrite input lists. Revalidate opt-in orders on precisely
+    # the computations that will be sharded and handed to the emitter.
+    if joint_graph:
+        compute_count = len(jax_pipeline_stages)
+        dependency, fwd_intermediates = gen_dependency_with_stages(
+            jax_all_stages[:compute_count], num_meshes, jax_all_stages[compute_count:])
     else:
-        input_sharding_dict = {}
-    if global_output_shardings:
-        assert len(global_output_shardings) == len(global_outvars)
-        output_sharding_dict = dict(zip(global_outvars,
-                                        global_output_shardings))
-    else:
-        output_sharding_dict = {}
-    if parsed_manual_sharding_option is not None:
-        assert (global_input_shardings is None and
-                global_output_shardings is None)
-        (input_sharding_dicts,
-         output_sharding_dicts) = get_manual_input_output_sharding_specs(
-             jax_all_stages, manual_stage_option.submesh_logical_shapes,
-             parsed_manual_sharding_option, global_invars, global_outvars,
-             schedule.stage_mesh_mapping, fwd_intermediates)
-    else:
-        input_sharding_dicts = [input_sharding_dict] * num_meshes
-        output_sharding_dicts = [output_sharding_dict] * num_meshes
+        dependency, fwd_intermediates = gen_dependency_with_stages(
+            jax_pipeline_stages, num_meshes, sliced_apply_grad_stages)
+    return _PreparedPipeline(
+        global_invars, global_outvars, jax_all_stages, sliced_virtual_meshes,
+        manual_stage_option, accumulator_mapping, acc_grad_outvars,
+        donate_invars_dict, concat_vars_mapping, allreduce_groups, dependency,
+        fwd_intermediates, apply_grad_placement, gensym_func)
 
-    # Call auto-sharding pass to shard each stage
-    xla_stages, total_flops = shard_each_stage(
-        jax_all_stages, sliced_virtual_meshes, schedule, num_meshes,
-        accumulator_mapping, global_invars, acc_grad_outvars,
-        donate_invars_dict, num_microbatch,
-        manual_stage_option.submesh_logical_shapes,
-        manual_stage_option.submesh_autosharding_option_dicts,
-        default_as_option, input_sharding_dicts, output_sharding_dicts,
-        stage_input_shardings, name_base, gensym_func)
-    total_flops *= num_microbatch
-    debug_compilation_time("shard stages")
 
-    # Launch the physical mesh group
-    if virtual_mesh.launched_physical_mesh_group is None:
-        virtual_mesh.get_physical_mesh_group(sliced_virtual_meshes)
-    debug_compilation_time("launch meshes")
+@dataclasses.dataclass
+class _PreparedPipeline:
+    global_invars: object
+    global_outvars: object
+    stages: object
+    meshes: object
+    placement: object
+    accumulator_mapping: object
+    acc_grad_outvars: object
+    donate_invars: object
+    concat_vars_mapping: object
+    allreduce_groups: object
+    dependency: object
+    fwd_intermediates: object
+    apply_grad_placement: object
+    gensym_func: object
 
-    # Wrap all things into a distributed runtime
-    # TODO(yonghao): use virtual mesh instead of launched physical group
-    emitter_kwargs = dict(stages=xla_stages,
-                          global_invars=global_invars,
-                          grad_dummy_invars=accumulator_mapping,
-                          global_outvars=global_outvars,
-                          concat_vars_mapping=concat_vars_mapping,
-                          mesh_group=virtual_mesh.launched_physical_mesh_group,
-                          schedule=schedule,
-                          is_batch=batch_invars,
-                          num_batch=num_microbatch,
-                          default_auto_sharding_option=default_as_option,
-                          manual_stage_option=manual_stage_option,
-                          flop_count=total_flops,
-                          allreduce_groups=allreduce_groups)
-    if pipeline_schedule == "1f1b_overlap_friendly":
-        emitter_cls = OverlapFriendlyPipelineInstEmitter
-        emitter_kwargs["outvar_def_order"] = [
-            stage.outvars_def_order() for stage in jax_all_stages
-        ]
-    else:
-        emitter_cls = PipelineInstEmitter
-    pipeshard_config = emitter_cls(**emitter_kwargs).compile()
 
-    debug_compilation_time("runtime emitter")
-    return pipeshard_config
+def _select_joint_pipeline(option, prepare, num_microbatch):
+    candidates = tuple(option.candidates)
+    names = [candidate.placement_id for candidate in candidates]
+    if (not names or any(not isinstance(name, str) or not name for name in names) or
+            len(set(names)) != len(names) or type(option.evaluation_budget) is not int or
+            option.evaluation_budget < len(names)):
+        raise ValueError("Joint ZeroBubble needs unique IDs and a budget covering all seeds")
+
+    prepared, problems, unsupported = {}, {}, []
+    for candidate in candidates:
+        name = candidate.placement_id
+        depth = len(candidate.placement.forward_stage_layer_ids)
+        limits = candidate.max_n_succ_stages
+        if candidate.placement.zero_bubble_order is not None:
+            raise ValueError("Joint search candidates may not include a saved order")
+        if len(limits) != depth or len(candidate.phase_seconds) != depth:
+            raise ValueError("Joint candidate limits and phases must align with its stages")
+        if any(limit < depth - mesh - 1 for mesh, limit in enumerate(limits)):
+            continue
+        delays = candidate.transfer_seconds
+        if delays is None:
+            delays = ((0, 0),) * (depth - 1)
+        tail = candidate.update_seconds
+        if tail is None:
+            tail = (0,) * depth
+        elif len(tail) != depth:
+            raise ValueError("Joint update durations must align with stages")
+        try:
+            pipeline = prepare(candidate.placement, joint_graph=True)
+            updates = tuple((stage, mesh, tail[mesh])
+                            for stage, mesh in pipeline.apply_grad_placement.items())
+            problems[name] = build_problem(
+                name, candidate.phase_seconds, num_microbatch, delays, schedule_tasks,
+                dependency=pipeline.dependency, updates=updates)
+        except (UnsupportedGraph, UnsplittableStage) as exc:
+            unsupported.append(f"{name}: {exc}")
+            continue
+        prepared[name] = pipeline
+    if unsupported:
+        logger.info("Unsupported joint candidate graphs: %s", "; ".join(unsupported))
+    if not problems and not unsupported:
+        raise NoFeasiblePair("No joint candidate passed the legacy placement screen")
+    try:
+        winner = select_compiler_pair(problems, option.evaluation_budget)
+    except UnsupportedGraph as exc:
+        raise UnsupportedGraph("; ".join(unsupported)) from exc
+    pipeline = prepared[winner.placement]
+    logger.info("Joint ZeroBubble selected %s at %.6f modeled seconds (%s memory)",
+                winner.placement, winner.execution.time, winner.memory_status)
+    return dataclasses.replace(
+        pipeline, placement=dataclasses.replace(pipeline.placement,
+                                                zero_bubble_order=winner.order))
 
 
 def split_and_process_layers(closed_jaxpr, full_batch_closed_jaxpr,

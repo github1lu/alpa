@@ -69,6 +69,27 @@ class ManualStageOption:
     submesh_logical_shapes: Sequence[Sequence[int]]
     # The auto-sharding options of each stage.
     submesh_autosharding_option_dicts: Sequence[dict]
+    zero_bubble_order: Optional[tuple] = None
+
+
+@dataclass
+class JointZeroBubbleCandidate:
+    """A manual placement and its saved, stage-aligned CPU modeling inputs."""
+
+    placement_id: str
+    placement: ManualStageOption
+    phase_seconds: Sequence[Sequence[float]]
+    max_n_succ_stages: Sequence[int]
+    transfer_seconds: Optional[Sequence[Sequence[float]]] = None
+    update_seconds: Optional[Sequence[float]] = None
+
+
+@dataclass
+class JointZeroBubbleStageOption:
+    """Opt in to joint search on a finite pool with supplied phase profiles."""
+
+    candidates: Sequence[JointZeroBubbleCandidate]
+    evaluation_budget: int = 64
 
 
 @dataclass
@@ -83,7 +104,8 @@ class UniformStageOption:
     submesh_autosharding_option: dict = None
 
 
-StageOption = Union[AutoStageOption, ManualStageOption, UniformStageOption]
+StageOption = Union[AutoStageOption, ManualStageOption, UniformStageOption,
+                    JointZeroBubbleStageOption]
 
 # Get results for debugging
 last_forward_stage_layer_ids = None
@@ -716,6 +738,14 @@ def cluster_layers_and_slice_mesh(
                                submesh_shapes)
         autosharding_option_dicts = (
             stage_option.submesh_autosharding_option_dicts)
+        if stage_option.zero_bubble_order is not None:
+            if pipeline_schedule != "zero_bubble":
+                raise ValueError("A saved joint order requires the zero_bubble schedule")
+            if given_mesh:
+                existing = tuple(tuple(mesh.shape) for mesh in
+                                 virtual_mesh.launched_physical_mesh_group.meshes)
+                if existing != tuple(map(tuple, submesh_shapes)):
+                    raise ValueError("Existing meshes differ from the saved joint placement")
     elif isinstance(stage_option, UniformStageOption):
         num_stages = stage_option.num_stages or num_layers
         if stage_option.submesh_physical_shape is not None:
@@ -816,7 +846,8 @@ def cluster_layers_and_slice_mesh(
 
     manual_stage_option = ManualStageOption(
         forward_stage_layer_ids, tuple(x.shape for x in sliced_meshes),
-        logical_mesh_shapes, autosharding_option_dicts)
+        logical_mesh_shapes, autosharding_option_dicts,
+        getattr(stage_option, "zero_bubble_order", None))
 
     timers("stage-construction").stop()
     return stages, stage_to_mesh, sliced_meshes, manual_stage_option

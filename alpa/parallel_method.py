@@ -176,7 +176,8 @@ class PipeshardParallel(ParallelMethod):
                                  alpa.ManualLayerOption}
         stage_option: Options of grouping layers into pipeline stages.
           Possible choices are {"uniform", "auto", alpa.AutoStageOption,
-                                 alpa.ManualStageOption}
+                                 alpa.ManualStageOption,
+                                 alpa.JointZeroBubbleStageOption}
         stage_input_shardings: Options of input sharding specs for each stage.
           Shape: [num_pipeline_stages, num_input_vars_in_hlo_module].
     """
