@@ -3,7 +3,7 @@
 set -euo pipefail
 phase=$1
 output=$(realpath -m "$2")
-case "$phase" in screen|time) ;; *) exit 2 ;; esac
+case "$phase" in screen|time|balanced) ;; *) exit 2 ;; esac
 repo=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 cd "$repo"
 env_dir=${ALPA_RUNPOD_ENV:-/workspace/alpa-env}
@@ -46,6 +46,9 @@ if [[ "$phase" == screen ]]; then
         done
     done
     arm pick picked
+elif [[ "$phase" == balanced ]]; then
+    timeout --kill-after=15s 600 python "$driver" balanced "$output" \
+        "$output/balanced.json" --order "$output/picked.json"
 else
     read -r control picked <<< "$(python - "$output/assessment.json" <<'PY'
 import json, sys

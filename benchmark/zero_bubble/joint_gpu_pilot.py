@@ -1,6 +1,7 @@
 """Two-cut GPU pilot for the opt-in joint ZeroBubble compiler."""
 import argparse
 from dataclasses import replace
+from itertools import permutations
 import json
 import math
 from pathlib import Path
@@ -21,6 +22,7 @@ CUTS = {"A": [[0], [1, 2]], "B": [[0, 1], [2]]}
 SHAPES = ((6, 11), (11, 4), (11, 4), (4, 3), (4, 3)) * 2 + ((32, 6),)
 LOOSE_CAP = (1 << 34,) * 2
 SMOKE_CAP = (5016, 3712)
+BALANCED_ARMS = ("a_stock", "b_stock", "b_joint")
 
 
 def read(path):
@@ -113,12 +115,118 @@ def candidates(output, smoke):
                                       seed_low_memory_orders=True)
 
 
+def compile_arm(mesh, inputs, option, schedule):
+    import alpa
+    from study_joint_cpu_branched_cut_switch import update
+
+    method = alpa.PipeshardParallel(devices=mesh, num_micro_batches=BATCHES,
+                                    layer_option="manual", stage_option=option,
+                                    pipeline_schedule=schedule)
+    train = alpa.parallelize(update, method=method, static_argnums=(),
+                             donate_argnums=(0, 2, 4, 6, 8), batch_argnums=(10,))
+    started = time.monotonic()
+    executable = train.get_executable(*inputs)
+    executable.sync()
+    placement = executable.pipeline_plan.manual_stage_option
+    cut = next(k for k, groups in CUTS.items() if placement.forward_stage_layer_ids == groups)
+    if len(executable.mesh_group) != 2 or any(m.num_devices != 1 for m in executable.mesh_group):
+        raise RuntimeError("Expected two one-GPU stages")
+    actual_order = getattr(executable.schedule, "joint_order", None)
+    if actual_order != placement.zero_bubble_order:
+        raise RuntimeError("Compiler did not emit the selected task order")
+    return train, executable, dict(cut=cut, order=actual_order, schedule=schedule,
+                                   compile_seconds=time.monotonic() - started)
+
+
+def check_update(train, executable, inputs, reference):
+    actual = train(*inputs)
+    executable.sync()
+    if len(actual) != len(reference):
+        raise RuntimeError("Numerical outputs do not match the reference structure")
+    errors = []
+    for value, expected in zip(actual, reference):
+        value, expected = np.asarray(value), np.asarray(expected)
+        np.testing.assert_allclose(value, expected, rtol=2e-4, atol=2e-6)
+        errors.append(float(np.max(np.abs(value - expected))))
+    return actual, dict(checked_leaves=len(errors), max_abs_error=max(errors))
+
+
+def measure(train, executable, state, batch, warmups, steps):
+    for _ in range(warmups):
+        state = train(*state, batch)
+        executable.sync()
+    executable.mesh_group.reset_memory_stats()
+    before = len(executable.get_execution_time_costs())
+    wall = []
+    for _ in range(steps):
+        start = time.perf_counter()
+        state = train(*state, batch)
+        executable.sync()
+        wall.append(time.perf_counter() - start)
+    gpu = list(executable.get_execution_time_costs()[before:])
+    if len(gpu) != steps or not all(math.isfinite(t) and t > 0 for t in gpu):
+        raise RuntimeError(f"Expected {steps} finite synchronized GPU durations")
+    return dict(step_seconds=gpu, wall_step_seconds=wall,
+                median_step_seconds=statistics.median(gpu),
+                median_wall_seconds=statistics.median(wall),
+                peak_gpu_bytes=executable.mesh_group.get_max_memory_allocated(),
+                peak_bytes_per_mesh=executable.mesh_group.get_max_memory_allocated_per_mesh())
+
+
+def summarize_blocks(blocks):
+    pairs = {"placement": ("a_stock", "b_stock"), "schedule": ("b_stock", "b_joint"),
+             "joint": ("a_stock", "b_joint")}
+    if [tuple(b["order"]) for b in blocks] != list(permutations(BALANCED_ARMS)):
+        raise ValueError("The comparison requires all six distinct arm orders")
+    summary = {}
+    for name, (base, candidate) in pairs.items():
+        gains = [1 - b["arms"][candidate]["median_step_seconds"] /
+                 b["arms"][base]["median_step_seconds"] for b in blocks]
+        median_gain = statistics.median(gains)
+        wins = sum(gain > 0 for gain in gains)
+        summary[name] = dict(gains=gains, median_gain=median_gain, wins=wins,
+                             meets_threshold=median_gain >= .03 and wins >= 5)
+    return summary
+
+
+def run_balanced(args, mesh, inputs, revision):
+    chosen = read(args.order)
+    if chosen["cut"] != "B" or chosen["scale"] != 128 or not chosen["order"]:
+        raise ValueError("Balanced timing requires the archived scale-128 cut B joint order")
+    order = freeze_order(chosen["order"])
+    options = (manual("A"), manual("B"), replace(manual("B"), zero_bubble_order=order))
+    arms, metadata, blocks = {}, {}, []
+    reference = reference_update(inputs)
+    for name, option in zip(BALANCED_ARMS, options):
+        train, executable, row = compile_arm(mesh, inputs, option, "zero_bubble")
+        if row["order"] != option.zero_bubble_order:
+            raise RuntimeError(f"{name} emitted a different order than requested")
+        if arms and executable.mesh_group is not arms["a_stock"][1].mesh_group:
+            raise RuntimeError("All arms must reuse the same physical mesh group")
+        _, check = check_update(train, executable, tuple(x.copy() for x in inputs), reference)
+        arms[name] = train, executable
+        metadata[name] = dict(row, **check)
+    result = dict(scale=128, revision=revision, warmups=20, steps=100, arms=metadata, blocks=blocks)
+    for order_in_block in permutations(BALANCED_ARMS):
+        block = dict(order=order_in_block, arms={})
+        for name in order_in_block:
+            train, executable = arms[name]
+            # The first update starts from fresh host-owned state and is one of the 20 warmups.
+            state = train(*(array.copy() for array in inputs))
+            executable.sync()
+            block["arms"][name] = measure(train, executable, state, inputs[-1], 19, 100)
+        blocks.append(block)
+        write(args.result, result)
+        print(f"Completed block {len(blocks)}: {' '.join(order_in_block)}", flush=True)
+    result["comparisons"] = summarize_blocks(blocks)
+    write(args.result, result)
+
+
 def run_gpu(args):
     import alpa
     import jax
     import ray
     from alpa.device_mesh import get_global_cluster
-    from study_joint_cpu_branched_cut_switch import update
 
     jax.config.update("jax_default_matmul_precision", "float32")
     scale = args.scale
@@ -127,7 +235,7 @@ def run_gpu(args):
                    .astype(np.float32) for shape in SHAPES)
     if args.mode == "pick":
         option = candidates(args.output, scale == 1)
-    elif args.order:
+    elif args.order and args.mode != "balanced":
         option = replace(manual(args.cut), zero_bubble_order=freeze_order(read(args.order)["order"]))
     else:
         option = manual(args.cut)
@@ -139,59 +247,22 @@ def run_gpu(args):
         if ray.cluster_resources().get("GPU") != 2:
             raise RuntimeError("The pilot Ray head must expose exactly two GPUs")
         mesh = get_global_cluster().get_virtual_physical_mesh(host_ids=[0], num_devices_per_host=2)
-        method = alpa.PipeshardParallel(devices=mesh, num_micro_batches=BATCHES,
-                                        layer_option="manual", stage_option=option,
-                                        pipeline_schedule=args.schedule)
-        train = alpa.parallelize(update, method=method, static_argnums=(),
-                                 donate_argnums=(0, 2, 4, 6, 8), batch_argnums=(10,))
-        started = time.monotonic()
-        executable = train.get_executable(*inputs)
-        executable.sync()
-        placement = executable.pipeline_plan.manual_stage_option
-        cut = next(k for k, groups in CUTS.items() if placement.forward_stage_layer_ids == groups)
-        if len(executable.mesh_group) != 2 or any(m.num_devices != 1 for m in executable.mesh_group):
-            raise RuntimeError("Expected two one-GPU stages")
-        actual_order = getattr(executable.schedule, "joint_order", None)
-        if actual_order != placement.zero_bubble_order or (args.mode == "pick" and actual_order is None):
-            raise RuntimeError("Compiler did not emit the requested task order")
-        row = dict(cut=cut, order=actual_order, schedule=args.schedule, scale=scale,
-                   compile_seconds=time.monotonic() - started,
-                   revision=subprocess.check_output(["git", "rev-parse", "HEAD"],
-                                                    cwd=ROOT, text=True).strip())
+        revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        if args.mode == "balanced":
+            run_balanced(args, mesh, inputs, revision)
+            return
+        train, executable, row = compile_arm(mesh, inputs, option, args.schedule)
+        if args.mode == "pick" and row["order"] is None:
+            raise RuntimeError("Compiler returned no joint order")
+        row.update(scale=scale, revision=revision)
         if args.mode == "profile":
             row.update(stage_profile(executable, args.schedule))
         else:
             reference = reference_update(inputs)
-            actual = train(*inputs)
-            executable.sync()
-            if len(actual) != len(reference):
-                raise RuntimeError("Numerical outputs do not match the reference structure")
-            errors = []
-            for value, expected in zip(actual, reference):
-                value, expected = np.asarray(value), np.asarray(expected)
-                np.testing.assert_allclose(value, expected, rtol=2e-4, atol=2e-6)
-                errors.append(float(np.max(np.abs(value - expected))))
-            row.update(checked_leaves=len(errors), max_abs_error=max(errors))
+            actual, check = check_update(train, executable, inputs, reference)
+            row.update(check)
             if args.mode == "time":
-                for _ in range(5):
-                    actual = train(*actual, inputs[-1])
-                    executable.sync()
-                executable.mesh_group.reset_memory_stats()
-                before = len(executable.get_execution_time_costs())
-                wall = []
-                for _ in range(40):
-                    start = time.perf_counter()
-                    actual = train(*actual, inputs[-1])
-                    executable.sync()
-                    wall.append(time.perf_counter() - start)
-                gpu = list(executable.get_execution_time_costs()[before:])
-                if len(gpu) != 40 or not all(math.isfinite(t) and t > 0 for t in gpu):
-                    raise RuntimeError("Expected 40 finite synchronized GPU durations")
-                row.update(step_seconds=gpu, wall_step_seconds=wall,
-                           median_step_seconds=statistics.median(gpu),
-                           median_wall_seconds=statistics.median(wall),
-                           peak_gpu_bytes=executable.mesh_group.get_max_memory_allocated(),
-                           peak_bytes_per_mesh=executable.mesh_group.get_max_memory_allocated_per_mesh())
+                row.update(measure(train, executable, actual, inputs[-1], 5, 40))
         write(args.result, row)
     finally:
         alpa.shutdown()
@@ -234,7 +305,7 @@ def assess(output, result):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("check", "profile", "pick", "assess", "time"))
+    parser.add_argument("mode", choices=("check", "profile", "pick", "assess", "time", "balanced"))
     parser.add_argument("output", type=Path)
     parser.add_argument("result", type=Path)
     parser.add_argument("--cut", choices=tuple(CUTS), default="A")
@@ -242,6 +313,8 @@ if __name__ == "__main__":
     parser.add_argument("--scale", type=int, choices=(1, 128), default=128)
     parser.add_argument("--order", type=Path)
     args = parser.parse_args()
+    if args.mode == "balanced" and (args.scale != 128 or not args.order):
+        parser.error("Balanced timing requires scale 128 and --order")
     if args.mode == "assess":
         assess(args.output, args.result)
     else:
