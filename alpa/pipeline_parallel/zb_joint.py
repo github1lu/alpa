@@ -233,10 +233,11 @@ def w_moves(order):
 
 
 def search(problems, adjacency, seeds, *, budget=64, change_placement=True,
-           change_order=True):
+           change_order=True, expand_over_cap=True, initial_orders=None):
     """Bound legal scores; alternate feasible and over-cap frontier turns."""
     if not seeds or budget < len(set(seeds)):
         raise ValueError("Budget must cover the seed placements")
+    initial_orders = {} if initial_orders is None else initial_orders
     pending = ([], [])
     seen = set()
     scored = []
@@ -266,11 +267,12 @@ def search(problems, adjacency, seeds, *, budget=64, change_placement=True,
         score = Score(name, order, execution, status, peaks)
         scored.append(score)
         rank = execution.time, name, order
-        heapq.heappush(pending[status == "over_cap"], (rank, iter(moves(score))))
+        if status != "over_cap" or expand_over_cap:
+            heapq.heappush(pending[status == "over_cap"], (rank, iter(moves(score))))
         return True
 
     for name in dict.fromkeys(seeds):
-        visit(name, problems[name].existing_order)
+        visit(name, initial_orders.get(name, problems[name].existing_order))
     next_turn = 0
     while len(scored) < budget and any(pending):
         turn = next_turn if pending[next_turn] else 1 - next_turn
