@@ -4,7 +4,6 @@ from collections import Counter
 import json
 from pathlib import Path
 from random import Random
-import sys
 
 from causal_memory import Storage, peak_bound
 from evaluate import load_scheduler, simulate_stages
@@ -125,7 +124,7 @@ class ArchivedProblems(dict):
         return problem
 
 
-def four_arms(problems, adjacency, original, direct, searched):
+def four_arms(problems, adjacency, original, direct, searched, *, balanced=False):
     arms = {}
     for label, seeds, placement, order, budget in (
             ("original", (original,), False, False, 1),
@@ -140,11 +139,21 @@ def four_arms(problems, adjacency, original, direct, searched):
                            order=winner.order, scores=len(result.scores),
                            invalid=result.invalid, rejected=rejected,
                            memory=winner.memory_status, peaks=winner.peaks,
-                           over_cap_turns=result.over_cap_turns)
+                           over_cap_turns=result.over_cap_turns,
+                           placement_scores=Counter(score.placement for score in result.scores))
+    if balanced:
+        names = tuple(dict.fromkeys((original, searched)))
+        results = [joint.search(problems, adjacency, (name,), budget=64 // len(names),
+                                change_placement=False) for name in names]
+        winner = min((result.winner for result in results),
+                     key=lambda score: (score.execution.time, score.placement, score.order))
+        arms["balanced_pair"] = dict(placement=winner.placement, makespan=winner.execution.time,
+                                     scores=sum(len(result.scores) for result in results),
+                                     placement_scores={n: len(r.scores) for n, r in zip(names, results)})
     return arms
 
 
-def archived(snapshot_path, placement_log):
+def archived(snapshot_path, placement_log, *, balanced=False):
     snapshot = json.loads(snapshot_path.read_text())
     initial = enumerate_pool(snapshot)["plans"]
     ids = {rec["stages"]: key for key, rec in initial.items()}
@@ -158,13 +167,13 @@ def archived(snapshot_path, placement_log):
         pool = enumerate_pool(stressed)["plans"]
         problems = ArchivedProblems(pool, row["delay_ms"] / 1000)
         arms = four_arms(problems, adjacency, row["original"]["id"], row["direct"]["id"],
-                         row["selected"]["id"])
+                         row["selected"]["id"], balanced=balanced)
         assert abs(arms["placement_only"]["makespan"] * 1000 - row["selected"]["ms"]) < 1e-9
         print(json.dumps(dict(kind="archive", case=row["window"], direction=row["direction"],
                               delay_ms=row["delay_ms"], units="seconds", arms=arms)), flush=True)
 
 
-def synthetic(seed):
+def synthetic(seed, *, balanced=False):
     for case in range(24):
         rng = Random(seed + case)
         depth = (4, 6)[case % 2]
@@ -193,7 +202,8 @@ def synthetic(seed):
 
         direct = min(names, key=lambda n: (bubble(n), n))
         fixed = joint.search(problems, adjacency, (names[0], direct), change_order=False)
-        arms = four_arms(problems, adjacency, names[0], direct, fixed.winner.placement)
+        arms = four_arms(problems, adjacency, names[0], direct, fixed.winner.placement,
+                         balanced=balanced)
         print(json.dumps(dict(kind="synthetic", case=case, seed=seed + case, depth=depth,
                               batches=batches, delays=delays, tail=tail, units="ticks",
                               cuts=cuts_by_name, phases={n: p.phases for n,p in problems.items()},
@@ -206,13 +216,14 @@ def main():
     parser.add_argument("--snapshot", type=Path)
     parser.add_argument("--placement-log", type=Path)
     parser.add_argument("--seed", type=int)
+    parser.add_argument("--balanced", action="store_true")
     args = parser.parse_args()
     if args.fixtures:
         check_fixtures()
     if args.snapshot:
-        archived(args.snapshot, args.placement_log)
+        archived(args.snapshot, args.placement_log, balanced=args.balanced)
     if args.seed is not None:
-        synthetic(args.seed)
+        synthetic(args.seed, balanced=args.balanced)
 
 
 if __name__ == "__main__":
