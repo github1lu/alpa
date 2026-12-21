@@ -58,7 +58,7 @@ def fixture():
     return shapes, batch, donate, micro, full, size, placements, prepared
 
 
-def compute_grid(tables, prepared):
+def compute_grid(tables, prepared, *, collect=False):
     caps0 = max(peak[0] for pool in tables.values() for peak in pool.values())
     candidates = sorted({peak[1] for pool in tables.values() for peak in pool.values()})
     eligible = {cap: {name: {order for order, peak in table.items() if peak[1] <= cap}
@@ -66,6 +66,7 @@ def compute_grid(tables, prepared):
     caps = [cap for cap in candidates if eligible[cap]["A"] and eligible[cap]["B"] and
             len(eligible[cap]["A"]) < len(tables["A"])]
     strict = ties = total = strict_a = 0
+    witnesses = []
     witness = None
     for delay in DELAYS:
         times = {}
@@ -89,13 +90,17 @@ def compute_grid(tables, prepared):
                         ties += 1
                     if b1[0] < a1[0]:
                         strict += 1
-                        if witness is None:
-                            witness = dict(delay=delay, caps=(caps0, cap), profiles=(ia, ib),
-                                           uncapped=(a0, b0), capped=(a1, b1),
-                                           allowed={n: len(rows) for n, rows in fits.items()})
+                        if collect or witness is None:
+                            record = dict(delay=delay, caps=(caps0, cap), profiles=(ia, ib),
+                                          uncapped=(a0, b0), capped=(a1, b1),
+                                          allowed={n: len(rows) for n, rows in fits.items()})
+                            if collect:
+                                witnesses.append(record)
+                            if witness is None:
+                                witness = record
     print(json.dumps(dict(total=total, strictly_faster_A=strict_a, strict_switches=strict,
                           capped_ties=ties, caps_mesh_one=caps, profiles=len(PHASES))))
-    return witness
+    return witnesses if collect else witness
 
 
 def verify(witness, tables, inputs):
