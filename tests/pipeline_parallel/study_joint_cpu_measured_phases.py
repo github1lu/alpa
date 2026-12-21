@@ -2,11 +2,13 @@
 from collections import defaultdict
 from dataclasses import replace
 from itertools import product
+import argparse
 import json
 from random import Random
 from statistics import median
 from time import perf_counter_ns
 
+import jax
 from jax import core, linear_util as lu
 import jax.numpy as jnp
 import numpy as np
@@ -17,6 +19,7 @@ from alpa.device_mesh import VirtualPhysicalMesh
 from alpa.pipeline_parallel import compile_executable as compiler
 from alpa.pipeline_parallel.zb_joint import build_problem, evaluate, search
 from alpa.pipeline_parallel.zero_bubble import schedule_tasks
+from alpa.pipeline_parallel.primitive_def import pipeline_p
 from alpa.util import GradFuncTransformContext, trace_jaxpr_with_micro_batch
 from study_joint_cpu_branched_cut_switch import update
 from study_joint_cpu_cap_holdout import model
@@ -24,14 +27,44 @@ from test_joint_cpu_live_bytes import logical_bytes
 from test_joint_cpu_numerical import compile_case, interpret
 
 
-def phase_measure(jaxpr, args):
+def synchronize(outputs):
+    for value in outputs:
+        if hasattr(value, "block_until_ready"):
+            value.block_until_ready()
+
+
+def phase_measure(function, args):
     start = perf_counter_ns()
     for _ in range(5):
-        outputs = core.eval_jaxpr(jaxpr.jaxpr, jaxpr.consts, *args)
-        for value in outputs:
-            if hasattr(value, "block_until_ready"):
-                value.block_until_ready()
+        synchronize(function(*args))
     return (perf_counter_ns() - start) // 5
+
+
+def timed_functions(inputs, compiled):
+    if compiled:
+        from jax.interpreters import mlir
+        mlir.register_lowering(pipeline_p, lambda ctx, *arrays, **kwargs: arrays,
+                               platform="cpu")
+    kernels, floors = {}, {}
+    for key, (jaxpr, operands) in inputs.items():
+        def eager(*args, jaxpr=jaxpr):
+            return tuple(core.eval_jaxpr(jaxpr.jaxpr, jaxpr.consts, *args))
+
+        function = jax.jit(eager) if compiled else eager
+        if compiled:
+            expected = eager(*operands)
+            actual = function(*operands)
+            assert len(actual) == len(expected)
+            for got, ref in zip(actual, expected):
+                np.testing.assert_allclose(got, ref, rtol=2e-6, atol=2e-7)
+            identity = jax.jit(lambda *args: args)
+            for _ in range(4):
+                synchronize(identity(*operands))
+            floors[key] = identity
+        for _ in range(4):
+            synchronize(function(*operands))
+        kernels[key] = function
+    return kernels, floors
 
 
 def payload_bytes(pipeline, direction):
@@ -62,7 +95,7 @@ def copy_measure(n_bytes):
     return values
 
 
-def run():
+def run(*, compiled=False):
     shapes = ((6, 11), (11, 4), (11, 4), (4, 3), (4, 3)) * 2 + ((32, 6),)
     avals = tuple(core.ShapedArray(shape, jnp.float32) for shape in shapes)
     batch = (False,) * 10 + (True,)
@@ -98,20 +131,23 @@ def run():
             _, peaks = logical_bytes(cfg, args)
             table[score.order] = tuple(peaks[i] for i in range(2))
             print(json.dumps(dict(cut=name, order=score.order, peaks=table[score.order])))
-    for jaxpr, operands in inputs.values():
-        for _ in range(4):
-            for value in core.eval_jaxpr(jaxpr.jaxpr, jaxpr.consts, *operands):
-                if hasattr(value, "block_until_ready"):
-                    value.block_until_ready()
+    kernels, floors = timed_functions(inputs, compiled)
     values = defaultdict(list)
+    floor_values = defaultdict(list)
     pairing = Random(32511)
     for round_id in range(7):
         keys = list(inputs)
         pairing.shuffle(keys)
         for key in keys:
-            value = phase_measure(*inputs[key])
+            operands = inputs[key][1]
+            value = phase_measure(kernels[key], operands)
             values[key].append(value)
-            print(json.dumps(dict(round=round_id, cut=key[0], stage=key[1], ns=value)), flush=True)
+            row = dict(round=round_id, cut=key[0], stage=key[1], ns=value)
+            if compiled:
+                floor = phase_measure(floors[key], operands)
+                floor_values[key].append(floor)
+                row["identity_ns"] = floor
+            print(json.dumps(row), flush=True)
 
     copy_samples = {}
     for name, p in pipelines.items():
@@ -127,11 +163,15 @@ def run():
             caps.append((mesh0, mesh1))
     assert caps
     summaries = []
-    for round_id, lag_policy in product(range(8), ("zero", "memcpy")):
+    timing_modes = ("raw", "floor_adjusted") if compiled else ("raw",)
+    for round_id, lag_policy, timing in product(range(8), ("zero", "memcpy"), timing_modes):
         rankings, candidates = [], []
         for name, pipeline in pipelines.items():
             pick = lambda seq: int(median(seq)) if round_id == 7 else seq[round_id]
             duration = {stage: pick(values[name, stage]) for stage in range(len(pipeline.stages))}
+            if timing == "floor_adjusted":
+                duration = {stage: max(0, value - pick(floor_values[name, stage]))
+                            for stage, value in duration.items()}
             phases = ((duration[0], 0, duration[4]), (duration[1], duration[2], duration[3]))
             tail = [0, 0]
             for stage, mesh in pipeline.apply_grad_placement.items():
@@ -155,6 +195,8 @@ def run():
             reversal = (free["A"] - free["B"]) * (capped["A"] - capped["B"]) < 0
             data = dict(round=round_id if round_id < 7 else "median", lag_policy=lag_policy,
                         caps=cap, free_ns=free, capped_ns=capped, strict=reversal)
+            if compiled:
+                data["timing"] = timing
             summaries.append(data)
             print(json.dumps(data), flush=True)
             if round_id == 7:
@@ -177,4 +219,6 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compiled", action="store_true")
+    run(compiled=parser.parse_args().compiled)
