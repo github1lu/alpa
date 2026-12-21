@@ -14,7 +14,7 @@ from study_joint_cpu_cap_timing import CAPS, DELAYS, PROFILES, emitter_fixture, 
 BUDGETS = (4, 8, 16, 32, 64)
 
 
-def run(path):
+def run(path, *, quota=False):
     order_pool = load_orders(path)
     prepared = emitter_fixture()[-1]
     names = ("A", "B")
@@ -64,6 +64,10 @@ def run(path):
                     "assisted": (search(problems, neighbors, names, initial_orders=witnesses,
                                         **shared),),
                 }
+                if quota:
+                    arms["quota"] = (search(problems, neighbors, names,
+                                             placement_quota=budget // (2 * len(names)),
+                                             **shared),)
                 row = {}
                 for arm, results in arms.items():
                     scored = [v for r in results for v in r.scores]
@@ -80,11 +84,15 @@ def run(path):
                         gap = None
                     status = ("both_infeasible" if oracle is None else "missed_feasible"
                               if winner is None else "optimal" if gap == 0 else "suboptimal")
-                    if arm == "joint" and budget == 64:
+                    if arm in ("joint", "quota") and budget == 64:
                         assert len(scored) == 54 and status in ("optimal", "both_infeasible")
                     totals.setdefault((budget, arm), Counter())[status] += 1
                     row[arm] = dict(status=status, gap=gap, winner=winner.placement if winner else None,
                                     scores=len(scored), over_cap=sum(r.over_cap_turns for r in results))
+                    if quota:
+                        row[arm].update(invalid=sum(r.invalid for r in results),
+                                        rejected=sum(s.memory_status == "over_cap" for s in scored),
+                                        placements=Counter(s.placement for s in scored))
                 print(json.dumps(dict(profiles=[a, b], delays=delays, caps=caps,
                                       budget=budget, oracle=oracle[:2] if oracle else None,
                                       arms=row)), flush=True)
@@ -95,4 +103,6 @@ def run(path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("order_log", type=Path)
-    run(parser.parse_args().order_log)
+    parser.add_argument("--quota", action="store_true")
+    args = parser.parse_args()
+    run(args.order_log, quota=args.quota)

@@ -233,12 +233,16 @@ def w_moves(order):
 
 
 def search(problems, adjacency, seeds, *, budget=64, change_placement=True,
-           change_order=True, expand_over_cap=True, initial_orders=None):
+           change_order=True, expand_over_cap=True, initial_orders=None,
+           placement_quota=0):
     """Bound legal scores; alternate feasible and over-cap frontier turns."""
     if not seeds or budget < len(set(seeds)):
         raise ValueError("Budget must cover the seed placements")
     initial_orders = {} if initial_orders is None else initial_orders
-    pending = ([], [])
+    if type(placement_quota) is not int or placement_quota < 0:
+        raise ValueError("Placement quota must be a nonnegative integer")
+    pending = {}
+    per_placement = {}
     seen = set()
     scored = []
     invalid = 0
@@ -266,22 +270,35 @@ def search(problems, adjacency, seeds, *, budget=64, change_placement=True,
         status, peaks = ("unvalidated", None) if problem.memory is None else problem.memory(execution)
         score = Score(name, order, execution, status, peaks)
         scored.append(score)
+        per_placement[name] = per_placement.get(name, 0) + 1
         rank = execution.time, name, order
         if status != "over_cap" or expand_over_cap:
-            heapq.heappush(pending[status == "over_cap"], (rank, iter(moves(score))))
+            owner = name if placement_quota else ""
+            heap = pending.setdefault((owner, status == "over_cap"), [])
+            heapq.heappush(heap, (rank, iter(moves(score))))
         return True
 
     for name in dict.fromkeys(seeds):
         visit(name, initial_orders.get(name, problems[name].existing_order))
     next_turn = 0
-    while len(scored) < budget and any(pending):
-        turn = next_turn if pending[next_turn] else 1 - next_turn
-        rank, cursor = heapq.heappop(pending[turn])
+    while len(scored) < budget:
+        ready = [key for key, heap in pending.items() if heap]
+        if not ready:
+            break
+        if placement_quota:
+            under_quota = {name for name, _ in ready if name in seeds and
+                           per_placement[name] < placement_quota}
+            if under_quota:
+                owner = min(under_quota, key=lambda name: (per_placement[name], name))
+                ready = [key for key in ready if key[0] == owner]
+        queue_key = min(ready, key=lambda key: (key[1] != next_turn, pending[key][0][0]))
+        heap = pending[queue_key]
+        rank, cursor = heapq.heappop(heap)
         for name, order in cursor:
             if visit(name, order):
-                heapq.heappush(pending[turn], (rank, cursor))
-                over_cap_turns += turn
-                next_turn = 1 - turn
+                heapq.heappush(heap, (rank, cursor))
+                over_cap_turns += queue_key[1]
+                next_turn = 1 - queue_key[1]
                 break
     winner = min((s for s in scored if s.memory_status != "over_cap"),
                  key=lambda s: (s.execution.time, s.placement, s.order), default=None)
