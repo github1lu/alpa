@@ -392,7 +392,8 @@ def _select_joint_pipeline(option, prepare, num_microbatch):
     if unsupported:
         logger.info("Unsupported joint candidate graphs: %s", "; ".join(unsupported))
     if not problems and not unsupported:
-        raise NoFeasiblePair("No joint candidate passed the legacy placement screen")
+        raise NoFeasiblePair("No joint candidate passed the legacy placement screen",
+                             termination="legacy_screen")
     try:
         winner = select_compiler_pair(problems, option.evaluation_budget)
     except UnsupportedGraph as exc:

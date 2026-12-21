@@ -13,7 +13,14 @@ class UnsupportedGraph(ValueError):
 
 
 class NoFeasiblePair(ValueError):
-    """Search exhausted its frontier or budget without admitting a pair."""
+    """Search did not admit a pair under the declared model and budget."""
+
+    def __init__(self, message, *, termination=None, scored=0, over_cap=0, unmodeled=0):
+        super().__init__(message)
+        self.termination = termination
+        self.scored = scored
+        self.over_cap = over_cap
+        self.unmodeled = unmodeled
 
 
 @dataclass(frozen=True)
@@ -55,6 +62,7 @@ class SearchResult:
     scores: tuple
     invalid: int
     over_cap_turns: int
+    termination: str
 
 
 def logical_memory_admission(caps, peaks_by_order, depth):
@@ -328,7 +336,10 @@ def search(problems, adjacency, seeds, *, budget=64, change_placement=True,
                 break
     winner = min((s for s in scored if s.memory_status not in ("over_cap", "unmodeled")),
                  key=lambda s: (s.execution.time, s.placement, s.order), default=None)
-    return SearchResult(winner, tuple(scored), invalid, over_cap_turns)
+    # At the exact score ceiling we have not proved that the remaining
+    # generators are empty. An exhausted frontier is a stronger claim.
+    termination = "score_budget" if len(scored) == budget else "frontier_exhausted"
+    return SearchResult(winner, tuple(scored), invalid, over_cap_turns, termination)
 
 
 def select_compiler_pair(problems, budget):
@@ -341,7 +352,8 @@ def select_compiler_pair(problems, budget):
         reason_counts = {status: sum(score.memory_status == status for score in result.scores)
                          for status in ("over_cap", "unmodeled")}
         raise NoFeasiblePair(
-            f"No admissible placement and order within the search budget "
-            f"({len(result.scores)} scored, {reason_counts['over_cap']} over cap, "
-            f"{reason_counts['unmodeled']} unmodeled)")
+            f"No admissible placement and order ({result.termination}; "
+            f"{len(result.scores)} scored, {reason_counts['over_cap']} over cap, "
+            f"{reason_counts['unmodeled']} unmodeled)",
+            termination=result.termination, scored=len(result.scores), **reason_counts)
     return result.winner
