@@ -62,16 +62,20 @@ def reference_update(inputs):
 
 
 def stage_profile(executable, schedule):
-    workers = executable.profile_all_executable_with_dummy_inputs()
-    if len(workers) != 2:
-        raise RuntimeError("Expected singleton worker profiles for two meshes")
-    times = []
+    import ray
+
+    handles = []
     for stage, uuid in enumerate(executable.executable_uuids):
         mesh, = executable.schedule.stage_placement(stage)
-        seconds, _ = workers[mesh][uuid]
+        worker, = executable.mesh_group[mesh].workers
+        handles.append(worker.profile_executable_with_dummy_inputs.remote(
+            uuid, skip_grad_sync=False))
+    times = []
+    for stage, samples in enumerate(ray.get(handles)):
+        seconds = float(np.mean(samples))
         if not math.isfinite(seconds) or seconds <= 0:
             raise RuntimeError(f"Invalid GPU stage profile {stage}: {seconds}")
-        times.append(float(seconds))
+        times.append(seconds)
     updates = {int(stage): int(mesh)
                for stage, mesh in executable.schedule.apply_grad_placement.items()}
     compute = 5 if schedule == "zero_bubble" else 4
