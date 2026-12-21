@@ -43,6 +43,24 @@ def freeze_order(order):
     return tuple(tuple(map(tuple, stage)) for stage in order)
 
 
+def reference_update(inputs):
+    """Full-batch loss and momentum update without compiler pipeline markers."""
+    w0, w1, w2, w3, w4 = params = inputs[:5]
+    momentum = inputs[5:10]
+    data = inputs[-1]
+    wide = data @ w0
+    p, q = np.tanh(wide), np.cos(wide)
+    narrow = p @ w1 + q @ w2
+    r, s = np.tanh(narrow), np.cos(narrow)
+    prediction = r @ w3 + s @ w4
+    dy = prediction * (2 / prediction.size)
+    dn = (dy @ w3.T) * (1 - r**2) - (dy @ w4.T) * np.sin(narrow)
+    dw = (dn @ w1.T) * (1 - p**2) - (dn @ w2.T) * np.sin(wide)
+    gradients = (data.T @ dw, p.T @ dn, q.T @ dn, r.T @ dy, s.T @ dy)
+    state = tuple(.8 * old + grad for old, grad in zip(momentum, gradients))
+    return tuple(p - .1 * value for p, value in zip(params, state)) + state
+
+
 def stage_profile(executable, schedule):
     workers = executable.profile_all_executable_with_dummy_inputs()
     if len(workers) != 2:
@@ -139,7 +157,7 @@ def run_gpu(args):
         if args.mode == "profile":
             row.update(stage_profile(executable, args.schedule))
         else:
-            reference = jax.jit(update, backend="cpu")(*inputs)
+            reference = reference_update(inputs)
             actual = train(*inputs)
             executable.sync()
             if len(actual) != len(reference):
