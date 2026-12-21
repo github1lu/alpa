@@ -128,6 +128,7 @@ def compile_case(micro, full, size, donated, is_batch, option, batches, *, expec
         return fake_sharded_stages(stages, donations), 0
 
     def virtual_launch(_slices):
+        assert not expect_rejection, "Rejected candidate reached mesh launch"
         mesh.launched_physical_mesh_group = LocalMeshGroup(2)
 
     channels = count()
