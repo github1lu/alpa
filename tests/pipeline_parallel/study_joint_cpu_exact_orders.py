@@ -50,10 +50,7 @@ def enumerate_peaks(name, pipeline, flags, archived):
     return table
 
 
-def run(paths):
-    data = [raw_data(p) for p in paths]
-    archived = data[0][0]
-    assert all(d[0] == archived for d in data)
+def make_fixture():
     shapes = ((6, 11), (11, 4), (11, 4), (4, 3), (4, 3)) * 2 + ((32, 6),)
     flags = (False,) * 10 + (True,)
     donated = (True, False) * 5 + (False,)
@@ -65,7 +62,7 @@ def run(paths):
         micro, size = trace_jaxpr_with_micro_batch(lu.wrap_init(update), flags, 4, avals)
         full, _ = trace_jaxpr_with_micro_batch(lu.wrap_init(update), flags, 1, avals)
 
-    pipelines, tables, placements = {}, {}, {}
+    pipelines, placements = {}, {}
     for name, cuts in (("A", [[0], [1, 2]]), ("B", [[0, 1], [2]])):
         placement = placements[name] = ManualStageOption(
             cuts, [(1, 1)] * 2, [(1, 1)] * 2, [{}, {}])
@@ -73,7 +70,17 @@ def run(paths):
         pipeline = pipelines[name] = compiler._prepare_pipeline(
             micro, full, size, donated, mesh, 4, "zero_bubble",
             AutoShardingOption(), placement, joint_graph=True)
-        tables[name] = enumerate_peaks(name, pipeline, flags, archived[name])
+
+    return micro, full, size, donated, flags, args, expected, pipelines, placements
+
+
+def run(paths):
+    data = [raw_data(p) for p in paths]
+    archived = data[0][0]
+    assert all(d[0] == archived for d in data)
+    micro, full, size, donated, flags, args, expected, pipelines, placements = make_fixture()
+    tables = {name: enumerate_peaks(name, pipeline, flags, archived[name])
+              for name, pipeline in pipelines.items()}
 
     verified = set()
     for process, (_, samples, copies, observed) in enumerate(data):
