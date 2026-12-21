@@ -19,7 +19,7 @@ from test_joint_cpu_cuts import train
 from test_joint_cpu_emitter import LocalMeshGroup, fake_sharded_stages
 
 
-def interpret(config, stages, arguments):
+def interpret(config, stages, arguments, *, fault=None):
     """One ready instruction per worker per pass, with ordered CPU mailboxes."""
     op = runtime_emitter.PipelineInstType
     stage_executables = dict(zip(config.executable_uuids, stages))
@@ -38,6 +38,8 @@ def interpret(config, stages, arguments):
     channels = defaultdict(deque)
     sends = defaultdict(list)
     receives = defaultdict(list)
+    first_channel = None
+    first_value = None
     while any(streams.values()):
         progressed = False
         for worker, queue in streams.items():
@@ -53,7 +55,17 @@ def interpret(config, stages, arguments):
             progressed = True
             if opcode == op.SEND:
                 source = instruction.input_uuids[0]
-                channels[task_id].append((source, local[source]))
+                value = local[source]
+                if first_channel is None:
+                    first_channel, first_value = task_id, value
+                drop = False
+                if task_id == first_channel and len(sends[task_id]) == 1:
+                    if fault == "stale":
+                        value = first_value
+                    elif fault == "drop":
+                        drop = True
+                if not drop:
+                    channels[task_id].append((source, value))
                 sends[task_id].append(source)
             elif opcode == op.RECV:
                 source, value = channels[task_id].popleft()
@@ -94,6 +106,48 @@ def interpret(config, stages, arguments):
     return tuple(value for _, value in outputs), dict(sends)
 
 
+def compile_case(micro, full, size, donated, is_batch, option, batches):
+    mesh = VirtualPhysicalMesh([0], [{"NodeManagerAddress": "127.0.0.1"}], 2)
+    recorded = []
+    task_identity = defaultdict(list)
+    original_tick = runtime_emitter.PipelineInstEmitter._compile_exec_one_mesh
+    options = AutoShardingOption()
+
+    def record_stage(self, mesh_idx, task, executable_uuids, donations, instructions):
+        original_tick(self, mesh_idx, task, executable_uuids, donations, instructions)
+        task_identity[mesh_idx].append(task)
+
+    def shard_fake(stages, _meshes, _schedule, _count, _mapping, _inputs,
+                   _grad_outputs, donations, *_):
+        recorded.extend(stages)
+        return fake_sharded_stages(stages, donations), 0
+
+    def virtual_launch(_slices):
+        mesh.launched_physical_mesh_group = LocalMeshGroup(2)
+
+    channels = count()
+
+    def register(_spec, _group, source, destination):
+        channel = next(channels)
+        return SimpleNamespace(is_local_allgather_task=False,
+                               send_worker_task_ids={source.mesh_id: channel},
+                               recv_worker_task_ids={destination.mesh_id: channel})
+
+    with patch.object(compiler, "shard_each_stage", side_effect=shard_fake), \
+         patch.object(mesh, "get_physical_mesh_group", side_effect=virtual_launch), \
+         patch.object(global_config, "resharding_mode", "send_recv"), \
+         patch.object(runtime_emitter.PipelineInstEmitter, "_compile_exec_one_mesh", record_stage), \
+         patch.object(runtime_emitter, "SymbolicReshardingTask", side_effect=register):
+        config = compiler.compile_pipeshard_executable_internal(
+            micro, full, size, donated, is_batch, mesh, batches, "zero_bubble", options,
+            option, "joint_cpu_numerical", None, None, None, None)
+    for worker, emitted in task_identity.items():
+        assert emitted == [row[worker] for row in config.schedule.schedules
+                           if row[worker] is not None]
+    return config, recorded
+
+
+
 class JointCpuNumericalTest(unittest.TestCase):
     def test_selected_streams_equal_full_batch_updates(self):
         shapes = ((3, 4), (4, 5), (5, 2), (8, 3))
@@ -103,7 +157,6 @@ class JointCpuNumericalTest(unittest.TestCase):
         with GradFuncTransformContext(ManualLayerOption().transform):
             micro, size = trace_jaxpr_with_micro_batch(lu.wrap_init(train), is_batch, 2, avals)
             full, _ = trace_jaxpr_with_micro_batch(lu.wrap_init(train), is_batch, 1, avals)
-        options = AutoShardingOption()
         cut_options = {
             "A": ManualStageOption([[0], [1, 2]], [(1, 1)] * 2, [(1, 1)] * 2, [{}, {}]),
             "B": ManualStageOption([[0, 1], [2]], [(1, 1)] * 2, [(1, 1)] * 2, [{}, {}]),
@@ -111,42 +164,14 @@ class JointCpuNumericalTest(unittest.TestCase):
         easy = {"A": ((10, 0, 1), (1, 1, 6)), "B": ((1, 0, 1), (1, 1, 1))}
         expensive = ((20, 0, 5), (10, 10, 10))
 
-        def compile_case(option):
-            mesh = VirtualPhysicalMesh([0], [{"NodeManagerAddress": "127.0.0.1"}], 2)
-            recorded = []
-
-            def shard_fake(stages, _meshes, _schedule, _count, _mapping, _inputs,
-                           _grad_outputs, donations, *_):
-                recorded.extend(stages)
-                return fake_sharded_stages(stages, donations), 0
-
-            def virtual_launch(_slices):
-                mesh.launched_physical_mesh_group = LocalMeshGroup(2)
-
-            channels = count()
-
-            def register(_spec, _group, source, destination):
-                channel = next(channels)
-                return SimpleNamespace(is_local_allgather_task=False,
-                                       send_worker_task_ids={source.mesh_id: channel},
-                                       recv_worker_task_ids={destination.mesh_id: channel})
-
-            with patch.object(compiler, "shard_each_stage", side_effect=shard_fake), \
-                 patch.object(mesh, "get_physical_mesh_group", side_effect=virtual_launch), \
-                 patch.object(global_config, "resharding_mode", "send_recv"), \
-                 patch.object(runtime_emitter, "SymbolicReshardingTask", side_effect=register):
-                config = compiler.compile_pipeshard_executable_internal(
-                    micro, full, size, donated, is_batch, mesh, 2, "zero_bubble", options,
-                    option, "joint_cpu_numerical", None, None, None, None)
-            return config, recorded
-
         for winner in cut_options:
             with self.subTest(winner=winner):
-                variants = {"greedy": compile_case(cut_options[winner])}
+                variants = {"greedy": compile_case(micro, full, size, donated, is_batch, cut_options[winner], 2)}
                 candidates = tuple(JointZeroBubbleCandidate(
                     key, order, easy[key] if key == winner else expensive, (1, 0),
                     update_seconds=(1, 1)) for key, order in cut_options.items())
-                variants["joint"] = compile_case(JointZeroBubbleStageOption(candidates))
+                variants["joint"] = compile_case(micro, full, size, donated, is_batch,
+                                                 JointZeroBubbleStageOption(candidates), 2)
                 self.assertEqual(variants["joint"][0].manual_stage_option.forward_stage_layer_ids,
                                  cut_options[winner].forward_stage_layer_ids)
                 rng = np.random.default_rng(10621)
