@@ -275,15 +275,20 @@ def w_moves(order):
 
 def search(problems, adjacency, seeds, *, budget=64, change_placement=True,
            change_order=True, expand_over_cap=True, initial_orders=None,
-           placement_quota=0, over_cap_key=None):
+           placement_quota=0, over_cap_key=None, reserve_missing_until=0,
+           additional_orders=None):
     """Bound legal scores; alternate feasible and over-cap frontier turns."""
     if not seeds or budget < len(set(seeds)):
         raise ValueError("Budget must cover the seed placements")
     initial_orders = {} if initial_orders is None else initial_orders
     if type(placement_quota) is not int or placement_quota < 0:
         raise ValueError("Placement quota must be a nonnegative integer")
+    additional_orders = {} if additional_orders is None else additional_orders
+    if type(reserve_missing_until) is not int or not 0 <= reserve_missing_until <= budget:
+        raise ValueError("Missing-cut reservation must be within the score budget")
     pending = {}
     per_placement = {}
+    admitted_placements = set()
     seen = set()
     scored = []
     invalid = 0
@@ -315,20 +320,32 @@ def search(problems, adjacency, seeds, *, budget=64, change_placement=True,
         inadmissible = status in ("over_cap", "unmodeled")
         priority = over_cap_key(score) if inadmissible and over_cap_key is not None else 0
         rank = priority, execution.time, name, order
+        if not inadmissible:
+            admitted_placements.add(name)
         if not inadmissible or expand_over_cap:
-            owner = name if placement_quota else ""
+            owner = name if placement_quota or reserve_missing_until else ""
             heap = pending.setdefault((owner, inadmissible), [])
             heapq.heappush(heap, (rank, iter(moves(score))))
         return True
 
     for name in dict.fromkeys(seeds):
         visit(name, initial_orders.get(name, problems[name].existing_order))
+    for name in dict.fromkeys(seeds):
+        if len(scored) == budget:
+            break
+        if name in additional_orders:
+            visit(name, additional_orders[name])
     next_turn = 0
     while len(scored) < budget:
         ready = [key for key, heap in pending.items() if heap]
         if not ready:
             break
-        if placement_quota:
+        missing = []
+        if admitted_placements and len(scored) < reserve_missing_until:
+            missing = [key for key in ready if key[0] not in admitted_placements]
+        if missing:
+            ready = missing
+        elif placement_quota:
             under_quota = {name for name, _ in ready if name in seeds and
                            per_placement[name] < placement_quota}
             if under_quota:

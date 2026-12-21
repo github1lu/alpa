@@ -42,7 +42,30 @@ def exact_table(path):
     return result
 
 
-def compare(graphs, tables, moves, cap, oracle, *, quota=0, over_cap_key=None):
+def backward_first(problem):
+    """Construct one FIFO schedule by draining a batch at a time."""
+    phase_priority = {"W": 0, "BW": 0, "B": 1, "F": 2}
+    remaining = {task for task in problem.parents if task[1] != "U"}
+    done = set()
+    credit = [0] * problem.depth
+    queues = [[] for _ in credit]
+    while remaining:
+        ready = [task for task in remaining if problem.parents[task].keys() <= done and
+                 (task[1] != "F" or credit[task[0]] == 0)]
+        if not ready:
+            raise ValueError("Graph cannot run with one forward credit per mesh")
+        mesh, phase, batch = min(ready, key=lambda task: (phase_priority[task[1]],
+                                                        task[2], task[0], task[1]))
+        task = mesh, phase, batch
+        credit[mesh] += {"F": 1, "B": 0, "W": -1, "BW": -1}[phase]
+        queues[mesh].append(task)
+        done.add(task)
+        remaining.remove(task)
+    return tuple(tuple(queue) for queue in queues)
+
+
+def compare(graphs, tables, moves, cap, oracle, *, quota=0, over_cap_key=None,
+            reserve=False, additional_orders=None):
     problems = {name: replace(g, memory=zb_joint.logical_memory_admission(
         cap, tables[name], g.depth)) for name, g in graphs.items()}
     adjacency = dict.fromkeys(graphs, ())
@@ -51,7 +74,9 @@ def compare(graphs, tables, moves, cap, oracle, *, quota=0, over_cap_key=None):
             start = perf_counter_ns()
             result = zb_joint.search(problems, adjacency, tuple(sorted(graphs)),
                                      budget=budget, change_placement=False,
-                                     placement_quota=quota, over_cap_key=over_cap_key)
+                                     placement_quota=quota, over_cap_key=over_cap_key,
+                                     reserve_missing_until=budget * 3 // 4 if reserve else 0,
+                                     additional_orders=additional_orders)
             elapsed = perf_counter_ns() - start
             assert len(result.scores) <= budget
             assert all(tables[s.placement][s.order] == s.peaks for s in result.scores)
@@ -97,7 +122,7 @@ def policies(archived, pools, cap, queue_ablation):
     yield "deficit_quota", expanded_moves, pools, 8, excess
 
 
-def run(pool_path, compiled_logs, queue_ablation=False):
+def run(pool_path, compiled_logs, queue_ablation=False, reserve_study=False):
     pools = exact_table(pool_path)
     fixture = make_fixture()
     pipelines = fixture[-2]
@@ -117,12 +142,24 @@ def run(pool_path, compiled_logs, queue_ablation=False):
                 graphs[name] = graph(name, pipeline, phases, lag)
             ranked = sorted((time, name, order) for name, g in graphs.items()
                             for time, order in scores(g, pools[name]))
+            extra = {name: backward_first(g) for name, g in graphs.items()} if reserve_study else {}
+            for name, order in extra.items():
+                assert order in pools[name]
+            if reserve_study:
+                print(json.dumps(dict(process=process, round=round_id, lag=policy,
+                                      seed_peaks={n: pools[n][o] for n, o in extra.items()})))
             for cap in CAPS:
                 oracle = next(row for row in ranked if fits(pools[row[1]][row[2]], cap))
-                for method, moves, tables, quota, key in policies(
-                        archived, pools, cap, queue_ablation):
-                    for row in compare(graphs, tables, moves, cap, oracle,
-                                       quota=quota, over_cap_key=key):
+                configured = list(policies(archived, pools, cap, queue_ablation))
+                if reserve_study:
+                    baseline = configured[-1]
+                    configured = [baseline, ("missing_cut", *baseline[1:]),
+                                  ("low_credit_seed", *baseline[1:])]
+                for method, moves, tables, quota, key in configured:
+                    for row in compare(
+                            graphs, tables, moves, cap, oracle, quota=quota, over_cap_key=key,
+                            reserve=method == "missing_cut",
+                            additional_orders=extra if method == "low_credit_seed" else None):
                         print(json.dumps(dict(process=process, round=round_id, lag=policy, cap=cap,
                                               method=method, exact_time=oracle[0],
                                               exact_cut=oracle[1], **row)), flush=True)
@@ -142,6 +179,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("exact_pool", type=Path)
     parser.add_argument("compiled_logs", type=Path, nargs=3)
-    parser.add_argument("--queue-ablation", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--queue-ablation", action="store_true")
+    mode.add_argument("--reserve-study", action="store_true")
     args = parser.parse_args()
-    run(args.exact_pool, args.compiled_logs, args.queue_ablation)
+    run(args.exact_pool, args.compiled_logs, args.queue_ablation or args.reserve_study,
+        args.reserve_study)
